@@ -1,0 +1,235 @@
+.intro {
+  color: var(--muted-fg);
+  margin-bottom: 12px;
+}
+.route {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 16px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.routeLabel {
+  display: block;
+  color: var(--muted-fg);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  margin-bottom: 2px;
+}
+.routeHost {
+  display: block;
+  font: 11px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+.routeArrow {
+  color: var(--muted-fg);
+}
+.index {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin-bottom: 12px;
+  overflow: hidden;
+  font-size: 12px;
+}
+.indexHeading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 9px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.indexHeading span {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted-fg);
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+.indexHeading h3 {
+  min-width: 0;
+  font: 600 12px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+.fields {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 5px;
+}
+.label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-fg);
+}
+.field input,
+.field select,
+.field textarea {
+  width: 100%;
+  padding: 7px 9px;
+  font-size: 12px;
+}
+.field input {
+  font-family: var(--mono);
+}
+.field textarea {
+  min-height: 152px;
+  max-height: 40vh;
+  resize: vertical;
+  tab-size: 2;
+  font: 12px/1.6 var(--mono);
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+}
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 28px;
+}
+.file {
+  max-width: 260px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted-fg);
+}
+.file::file-selector-button {
+  margin-right: 8px;
+  background: var(--surface-hi);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  padding: 4px 8px;
+  font: inherit;
+  cursor: pointer;
+}
+.options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.help {
+  color: var(--muted-fg);
+  font-size: 11px;
+}
+.help summary,
+.preview summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.help p {
+  margin-top: 6px;
+  max-width: 66ch;
+}
+.filter {
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.steps {
+  list-style: none;
+  counter-reset: step;
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+}
+.steps li {
+  position: relative;
+  counter-increment: step;
+  padding-left: 29px;
+  overflow-wrap: anywhere;
+  color: var(--muted-fg);
+}
+.steps li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 19px;
+  height: 19px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  font-size: 10px;
+  color: var(--text);
+}
+.steps strong {
+  color: var(--text);
+  font-weight: 500;
+}
+.steps .destructive strong {
+  color: var(--danger);
+}
+.preview {
+  padding: 9px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted-fg);
+}
+.preview pre {
+  margin-top: 8px;
+  padding: 10px;
+  max-height: 180px;
+  overflow: auto;
+  background: var(--bg);
+  border-radius: var(--radius-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 11px/1.6 var(--mono);
+  color: var(--text);
+}
+.note {
+  padding: 10px 12px;
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--muted-fg);
+  font-size: 11px;
+}
+.ack {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgb(244 63 94 / 40%);
+  border-radius: var(--radius-sm);
+  background: rgb(244 63 94 / 3%);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ack input {
+  flex-shrink: 0;
+  margin-top: 2px;
+  accent-color: var(--danger);
+}
+.liveNote {
+  color: var(--warn);
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 600px) {
+  .options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

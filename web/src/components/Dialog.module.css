@@ -1,0 +1,84 @@
+.dialog {
+  margin: auto;
+  width: min(var(--dialog-width, 500px), calc(100% - 24px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 45%);
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.dialog::backdrop {
+  background: rgb(0 0 0 / 70%);
+}
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.title {
+  font-size: 16px;
+  font-weight: 600;
+}
+.title[data-tone='warn'] {
+  color: var(--warn);
+}
+.title[data-tone='primary'] {
+  color: var(--primary);
+}
+.aside {
+  color: var(--muted-fg);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 20px;
+}
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.error {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  color: #fecdd3;
+  font-size: 12px;
+  white-space: pre-line;
+}
+.list {
+  color: var(--muted-fg);
+  font-size: 13px;
+  max-height: 150px;
+  overflow-y: auto;
+  margin-bottom: 12px;
+  list-style: '• ' inside;
+}
+.message {
+  margin-bottom: 12px;
+}

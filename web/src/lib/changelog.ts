@@ -1,0 +1,60 @@
+export interface Release {
+  version: string
+  date?: string
+  summary: string
+  changes: readonly (readonly [kind: string, text: string])[]
+}
+
+// Newest release first. The first entry also supplies the header version.
+// Keep entries about user-visible changes; do not invent historical release dates.
+export const RELEASES: readonly Release[] = [
+  {
+    version: '3.2.0',
+    date: '2026-12-03',
+    summary: 'Rebuilt web interface and a Stop button',
+    changes: [
+      ['Changed', 'The web interface was rebuilt. Refreshing no longer loses focus, scroll position or open sections, and a host you are typing is kept until a connection test succeeds. Errors appear on the page and risky actions ask in a dialog instead of browser pop-ups.'],
+      ['Added', 'Stop a running migration after confirming. The current index is left resumable and Continue picks it up again.'],
+      ['Improved', 'While Continue reverifies completed copies, the page stays responsive and shows that verification is in progress; Continue, Check Compat and Abandon are locked until it finishes.'],
+      ['Improved', 'An unreachable cluster keeps its configured address in the reconnect field. Node tags are remembered between visits.'],
+      ['Security', 'The page is served with a strict Content-Security-Policy, and all text from clusters and error messages is shown as text, never interpreted as HTML.'],
+      ['Removed', 'The unused /api/connect endpoint. Reconnect through Test, which checks the cluster before switching to it.'],
+    ],
+  },
+  {
+    version: '3.1.1',
+    date: '2026-10-15',
+    summary: 'Recovery and cluster-selection fixes',
+    changes: [
+      ['Fixed', 'Abandon restores temporarily opened sources before discarding recovery state. Connection, identity or restoration failures keep the checkpoint available.'],
+      ['Fixed', 'Migration selects indices only on the source side. Changing direction or tabs clears selections to prevent applying actions on the wrong cluster. Indices named constructor can be selected normally.'],
+      ['Fixed', 'Reverse migration preview uses the selected indices on Node B, and history shows the correct host direction.'],
+      ['Fixed', 'An unavailable destination no longer hides a healthy source in the Indices tab.'],
+      ['Fixed', 'Invalid or partial document counts and disk statistics are rejected. Disk watermarks reflect configured overrides.'],
+    ],
+  },
+  {
+    version: '3.1.0',
+    date: '2026-10-15',
+    summary: 'Live copies and easier index browsing',
+    changes: [
+      ['Added', 'Optional live copy without adding a source write block. Verification compares captured document IDs, routing and contents with the destination, and clearly states that later source changes are not synchronized.'],
+      ['Improved', 'Closed sources can be temporarily opened for live copy and restored afterward. Saved state supports recovery through Continue after an interruption.'],
+      ['Changed', 'Destinations stay write-blocked during verification. After success, they are closed and match the source’s original write-block state. Continue reapplies a temporary block for verification.'],
+      ['Added', 'Sort index tables by name, creation date, open/closed status or size. Sorting covers all matching indices before pagination and keeps selections and filters.'],
+      ['Added', 'Clickable version label and changelog in the top-right corner.'],
+    ],
+  },
+  {
+    version: '3.0',
+    summary: 'Previous application baseline',
+    changes: [
+      ['Supported', 'Migrate between compatible clusters within Elasticsearch 7, 8 or 9; cross-major migrations are rejected. Elasticsearch 7 requires version 7.14 or later.'],
+      ['Included', 'Mapping reindex with pasted or uploaded mappings, editable destination names, and explicit original-index retention or backup/removal choices.'],
+      ['Included', 'Document verification, saved migration progress and index-level Continue, plus explicit destination collision handling.'],
+      ['Included', 'Paginated index lists with search across all indices, filters preserved after actions, and closed-index search preview with state restoration.'],
+    ],
+  },
+]
+
+export const CURRENT_VERSION = RELEASES[0]?.version ?? 'dev'

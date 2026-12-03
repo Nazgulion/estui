@@ -1,0 +1,18 @@
+.title {
+  font-weight: 700;
+  color: var(--primary);
+}
+.filter {
+  width: 180px;
+  flex: none;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+}
+.count {
+  color: var(--muted);
+  font-size: 12px;
+}

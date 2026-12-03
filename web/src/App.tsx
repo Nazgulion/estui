@@ -1,0 +1,159 @@
+import { useCallback, useState, type KeyboardEvent } from 'react'
+import { useApi } from './api/context'
+import type { Direction, Side } from './api/types'
+import { Changelog } from './components/Changelog'
+import { Notice } from './components/ui/primitives'
+import { IndicesTab } from './features/indices/IndicesTab'
+import { MigrationTab, type MigrationForm } from './features/migration/MigrationTab'
+import { useConnections } from './hooks/useConnections'
+import { useDashboard } from './hooks/useDashboard'
+import { useScopedState } from './hooks/useScopedState'
+import { useStoredState } from './hooks/useStoredState'
+import { CURRENT_VERSION } from './lib/changelog'
+import { applyViewChange, DEFAULT_VIEW, type ListView, type ViewChange } from './lib/indexList'
+import styles from './App.module.css'
+
+type Tab = 'indices' | 'migration'
+type ListKey = 'indices' | Side
+
+const TABS: readonly { id: Tab; label: string }[] = [
+  { id: 'indices', label: 'Indices' },
+  { id: 'migration', label: 'Migration' },
+]
+
+const NO_SELECTION: ReadonlySet<string> = new Set()
+
+export function App({ pollInterval = 3000 }: { pollInterval?: number }) {
+  const api = useApi()
+  const { dashboard, refresh } = useDashboard(api, pollInterval)
+  const [tab, setTab] = useState<Tab>('indices')
+  const [direction, setDirection] = useState<Direction>('source->target')
+  const [connectionEpoch, setConnectionEpoch] = useState(0)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [showChangelog, setShowChangelog] = useState(false)
+  const [form, setForm] = useState<MigrationForm>({ query: '', description: '' })
+  const [tagA, setTagA] = useStoredState('estui.tag.nodeA')
+  const [tagB, setTagB] = useStoredState('estui.tag.nodeB')
+  const [views, setViews] = useState<Record<ListKey, ListView>>({
+    indices: DEFAULT_VIEW,
+    source: DEFAULT_VIEW,
+    target: DEFAULT_VIEW,
+  })
+
+  // A selection only ever applies to the tab, direction and clusters it was
+  // made on: changing any of them, or reconnecting, clears it.
+  const selectionScope = [
+    tab,
+    direction,
+    dashboard.source.info?.cluster_uuid ?? '',
+    dashboard.target.info?.cluster_uuid ?? '',
+    connectionEpoch,
+  ].join('|')
+  const [selected, setSelected] = useScopedState(selectionScope, NO_SELECTION)
+
+  const connections = useConnections(api, dashboard, refresh, {
+    onConnected: useCallback(() => { setConnectionEpoch((n) => n + 1) }, []),
+    onError: setNotice,
+  })
+
+  const changeView = (key: ListKey, change: ViewChange) => {
+    const cluster = (key === 'target' ? dashboard.target : dashboard.source).info?.cluster_uuid
+    setViews((prev) => ({ ...prev, [key]: applyViewChange(prev[key], change, cluster) }))
+  }
+
+  const onTabKey = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    const next = TABS[(TABS.findIndex((t) => t.id === tab) + 1) % TABS.length]
+    if (!next) return
+    setTab(next.id)
+    document.getElementById(`tab-${next.id}`)?.focus()
+  }
+
+  return (
+    <div className={styles.app}>
+      <header className={styles.header}>
+        <span className={styles.logo}>✦ estui</span>
+        <h1 className={styles.subtitle}>Elasticsearch TUI</h1>
+        <button
+          type="button"
+          className={styles.version}
+          aria-haspopup="dialog"
+          aria-label={`estui v${CURRENT_VERSION} — view changelog`}
+          title="View changelog"
+          onClick={() => { setShowChangelog(true) }}
+        >
+          v{CURRENT_VERSION}
+        </button>
+      </header>
+
+      <nav className={styles.tabs} role="tablist" aria-label="Sections">
+        {TABS.map(({ id, label }) => (
+          <button
+            key={id}
+            id={`tab-${id}`}
+            type="button"
+            role="tab"
+            className={styles.tab}
+            aria-selected={tab === id}
+            aria-controls="panel"
+            tabIndex={tab === id ? 0 : -1}
+            onKeyDown={onTabKey}
+            onClick={() => { setTab(id) }}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      <main id="panel" className={styles.main} role="tabpanel" aria-labelledby={`tab-${tab}`}>
+        {notice && (
+          <Notice tone="error" onDismiss={() => { setNotice(null) }}>
+            {notice}
+          </Notice>
+        )}
+        {!dashboard.loaded ? (
+          <p className={styles.loading} role="status">
+            Loading…
+          </p>
+        ) : tab === 'indices' ? (
+          <IndicesTab
+            source={dashboard.source}
+            connections={connections}
+            view={views.indices}
+            onViewChange={(change) => { changeView('indices', change) }}
+            selected={selected}
+            onSelect={setSelected}
+            refresh={refresh}
+          />
+        ) : (
+          <MigrationTab
+            dashboard={dashboard}
+            connections={connections}
+            direction={direction}
+            onFlip={() => {
+              setDirection((d) => (d === 'source->target' ? 'target->source' : 'source->target'))
+            }}
+            tags={{ source: tagA, target: tagB }}
+            onTagChange={(side, value) => { (side === 'source' ? setTagA : setTagB)(value) }}
+            form={form}
+            onFormChange={setForm}
+            views={{ source: views.source, target: views.target }}
+            onViewChange={changeView}
+            selected={selected}
+            onSelect={setSelected}
+            refresh={refresh}
+            notify={setNotice}
+          />
+        )}
+      </main>
+
+      <footer className={styles.footer}>
+        <span>
+          {dashboard.source.indices.length} src · {dashboard.target.indices.length} tgt indices
+        </span>
+      </footer>
+
+      {showChangelog && <Changelog onClose={() => { setShowChangelog(false) }} />}
+    </div>
+  )
+}

@@ -1,0 +1,76 @@
+:root {
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --surface-hi: #334155;
+  --primary: #8b5cf6;
+  --primary-soft: #c4b5fd;
+  --primary-bg: #2e1065;
+  --good: #10b981;
+  --warn: #f59e0b;
+  --danger: #f43f5e;
+  --text: #f8fafc;
+  --muted: #64748b;
+  --muted-fg: #94a3b8;
+  --border: #334155;
+  --radius: 8px;
+  --radius-sm: 4px;
+  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  color-scheme: dark;
+  font-family: Inter, system-ui, sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+code {
+  font-family: var(--mono);
+}
+
+fieldset {
+  border: none;
+  min-width: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+@keyframes blink {
+  to {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
