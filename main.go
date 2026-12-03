@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"estui/internal/config"
 	"estui/internal/elastic"
@@ -19,15 +22,19 @@ func main() {
 	if flag.NArg() > 0 {
 		cfgPath = flag.Arg(0)
 	}
-	if err := run(cfgPath, *port); err != nil {
+	// SIGINT or SIGTERM (systemctl stop) starts a clean shutdown; a second
+	// signal ends the process at once.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
+	if err := run(ctx, cfgPath, *port); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-// run serves the web UI until the server fails. Returning instead of exiting
-// lets deferred cleanup, such as flushing the log, always run.
-func run(cfgPath string, portOverride int) error {
+// run serves the web UI until ctx is cancelled or the server fails. Returning
+// instead of exiting lets deferred cleanup, such as flushing the log, run.
+func run(ctx context.Context, cfgPath string, portOverride int) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
@@ -65,7 +72,7 @@ func run(cfgPath string, portOverride int) error {
 	server := web.New(srcClient, tgtClient, cfg.Sources[0], cfg.Targets[0], cfgPath, log, port)
 	server.AddConnections(append(append([]config.ESConnection{}, cfg.Sources...), cfg.Targets...)...)
 	fmt.Printf("estui web server → http://localhost:%d\n", port)
-	if err := server.Start(); err != nil {
+	if err := server.Run(ctx); err != nil {
 		return fail(fmt.Errorf("server error: %w", err))
 	}
 	return nil

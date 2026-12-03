@@ -1,8 +1,9 @@
-import { useCallback, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useState, type KeyboardEvent } from 'react'
 import { useApi } from './api/context'
 import type { Direction, Side } from './api/types'
 import { Changelog } from './components/Changelog'
 import { Notice } from './components/ui/primitives'
+import { Docs } from './features/docs/Docs'
 import { IndicesTab } from './features/indices/IndicesTab'
 import { MigrationTab, type MigrationForm } from './features/migration/MigrationTab'
 import { useConnections } from './hooks/useConnections'
@@ -31,6 +32,8 @@ export function App({ pollInterval = 3000 }: { pollInterval?: number }) {
   const [connectionEpoch, setConnectionEpoch] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
   const [showChangelog, setShowChangelog] = useState(false)
+  const [showDocs, setShowDocs] = useState(false)
+  useDocsShortcut(useCallback(() => { setShowDocs(true) }, []))
   const [form, setForm] = useState<MigrationForm>({ query: '', description: '' })
   const [tagA, setTagA] = useStoredState('estui.tag.nodeA')
   const [tagB, setTagB] = useStoredState('estui.tag.nodeB')
@@ -99,6 +102,18 @@ export function App({ pollInterval = 3000 }: { pollInterval?: number }) {
 
         <button
           type="button"
+          className={styles.docs}
+          aria-haspopup="dialog"
+          title="Documentation (?)"
+          onClick={() => { setShowDocs(true) }}
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2.5 3.2c1.9-.6 3.8-.4 5.5.8v9.3c-1.7-1.2-3.6-1.4-5.5-.8zM13.5 3.2c-1.9-.6-3.8-.4-5.5.8v9.3c1.7-1.2 3.6-1.4 5.5-.8z" />
+          </svg>
+          Docs
+        </button>
+        <button
+          type="button"
           className={styles.version}
           aria-haspopup="dialog"
           aria-label={`estui v${CURRENT_VERSION} — view changelog`}
@@ -165,8 +180,25 @@ export function App({ pollInterval = 3000 }: { pollInterval?: number }) {
       </footer>
 
       {showChangelog && <Changelog onClose={() => { setShowChangelog(false) }} />}
+      {showDocs && <Docs onClose={() => { setShowDocs(false) }} />}
     </div>
   )
+}
+
+/** Opens the guide on "?", unless the user is typing or a dialog is open. */
+function useDocsShortcut(open: () => void) {
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== '?' || event.ctrlKey || event.metaKey || event.altKey) return
+      const target = event.target
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select'))) return
+      if (document.querySelector('dialog[open]')) return
+      event.preventDefault()
+      open()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('keydown', onKey) }
+  }, [open])
 }
 
 /** The estui mark: a four-point star in the accent gradient. */

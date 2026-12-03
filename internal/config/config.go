@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 )
@@ -57,6 +58,15 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.LogFile == "" {
 		cfg.LogFile = "estui.log"
+	}
+	// Like the migration state, a relative log path is beside the config,
+	// whatever directory estui is started from (a service has no useful one).
+	if !filepath.IsAbs(cfg.LogFile) {
+		dir, err := filepath.Abs(filepath.Dir(path))
+		if err != nil {
+			return nil, fmt.Errorf("resolve config directory: %w", err)
+		}
+		cfg.LogFile = filepath.Join(dir, cfg.LogFile)
 	}
 	if cfg.Port == 0 {
 		cfg.Port = 8080

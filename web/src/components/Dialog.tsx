@@ -14,6 +14,8 @@ interface DialogProps {
   /** Shown on the left of the footer; defaults to a Cancel button. */
   secondary?: ReactNode
   error?: string | null
+  /** Replaces the body's default padding and scrolling. */
+  bodyClassName?: string
   onClose: () => void
   children: ReactNode
 }
@@ -28,6 +30,7 @@ export function Dialog({
   actions,
   secondary,
   error,
+  bodyClassName,
   onClose,
   children,
 }: DialogProps) {
@@ -71,7 +74,7 @@ export function Dialog({
         </h2>
         {aside && <span className={styles.aside}>{aside}</span>}
       </div>
-      <div className={styles.body}>
+      <div className={bodyClassName ? `${styles.body} ${bodyClassName}` : styles.body}>
         {children}
         {error && (
           <div className={styles.error} role="alert">

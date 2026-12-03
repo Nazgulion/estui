@@ -19,7 +19,12 @@ func (s *Server) startMigration(clusters clusterPair, jobs []migrateJob) {
 	s.migrateJobs = jobs
 	s.migrateActive = true
 	s.migrateCancel = cancel
-	go s.runMigration(ctx, jobs)
+	done := make(chan struct{})
+	s.migrateDone = done
+	go func() {
+		defer close(done)
+		s.runMigration(ctx, jobs)
+	}()
 }
 
 // runMigration copies indices in order and stops at the first failure, so one

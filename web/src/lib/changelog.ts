@@ -11,8 +11,11 @@ export const RELEASES: readonly Release[] = [
   {
     version: '3.2.0',
     date: '2026-12-03',
-    summary: 'Rebuilt web interface and a Stop button',
+    summary: 'Rebuilt web interface, built-in documentation, a Stop button and a systemd service',
     changes: [
+      ['Added', 'Run estui as a systemd user service: deploy/systemd/install.sh builds, installs and starts it. Stopping or restarting it shuts down cleanly and checkpoints a running migration for Continue.'],
+      ['Changed', 'A relative log_file is now written beside the config file, like the migration state, whatever folder estui is started from.'],
+      ['Added', 'Documentation inside estui: click Docs in the top bar or press ? for a guide to configuration, browsing, migrating, live copy, mapping changes, recovery and troubleshooting, with copyable examples.'],
       ['Changed', 'The web interface was rebuilt. Refreshing no longer loses focus, scroll position or open sections, and a host you are typing is kept until a connection test succeeds. Errors appear on the page and risky actions ask in a dialog instead of browser pop-ups.'],
       ['Changed', 'A redesigned dark theme: one top bar for sections, status pills and right-aligned numbers in index tables, and the selection and start actions kept in reach at the bottom of the page.'],
       ['Added', 'Stop a running migration after confirming. The current index is left resumable and Continue picks it up again.'],

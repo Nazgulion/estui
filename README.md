@@ -2,10 +2,15 @@
 
 Local web dashboard for copying and reindexing Elasticsearch indices, within or between clusters.
 
+Click **Docs** in the top bar, or press `?`, for the built-in user guide:
+configuration, browsing, migrating, document queries, live copy, mapping changes,
+recovery, statuses and troubleshooting, with copyable examples. It ships inside
+the binary and works offline; its text is in `web/src/features/docs/content.tsx`.
+
 Click the version in the top-right corner to view the changelog, newest version
 first. Release notes and the displayed version share one source:
-`internal/web/static/changelog.js`. Add a new entry at the top when preparing a
-version; the notes are bundled into the binary and work offline.
+`web/src/lib/changelog.ts`. Add a new entry at the top when preparing a version;
+the notes are bundled into the binary and work offline.
 
 ## Run
 
@@ -41,11 +46,52 @@ go run . -port 8080 /path/to/config.yaml
 ```
 
 The configured port in this checkout is 8082; the default without a port setting
-is 8080. Open `http://localhost:8082`. The server listens only on `127.0.0.1`,
+is 8080. A relative `log_file` (default `estui.log`) is written beside the config
+file, like `migration_state.json`. Open `http://localhost:8082`. The server listens only on `127.0.0.1`,
 accepts localhost Host headers for its configured port, and rejects cross-origin
 requests. For remote administration, use an SSH tunnel with the same local port,
 for example `ssh -L 8082:127.0.0.1:8082 user@server`. Local processes are trusted;
 this dashboard is not an authenticated multi-user service.
+
+## Run as a systemd service
+
+estui can run as a **systemd user service**: it runs as you, starts when you log
+in, restarts if it crashes, and shuts down cleanly. No root is needed.
+
+```bash
+deploy/systemd/install.sh                      # uses ~/.config/estui/config.yaml
+deploy/systemd/install.sh /path/to/config.yaml # or any other config
+```
+
+The script builds estui into `~/.local/bin/estui`, installs
+`deploy/systemd/estui.service` into `~/.config/systemd/user/`, points it at the
+config in `estui.service.d/config.conf`, then enables and starts it. Rerun it after
+pulling changes to rebuild and restart. Migration state and a relative `log_file`
+stay beside the config, so pointing the service at an existing config keeps its
+history.
+
+```bash
+systemctl --user status estui        # state, including "Serving on http://127.0.0.1:8082"
+journalctl --user -u estui -f        # follow the log
+systemctl --user restart estui       # or stop / start
+sudo loginctl enable-linger "$USER"  # optional: start at boot, without logging in
+```
+
+Stopping (`systemctl --user stop`, a restart, logout without lingering, or
+Ctrl-C when run by hand) is clean: estui stops taking requests, lets state-changing
+operations finish, and stops a running migration at a resumable checkpoint, as
+the **Stop** button does; a delete or clone underway completes first. Click
+**Continue** after the next start. systemd waits up to 5 minutes
+(`TimeoutStopSec`) before forcing the process down. The unit is `Type=notify`, so
+`systemctl start` returns once estui is serving.
+
+To remove it:
+
+```bash
+systemctl --user disable --now estui
+rm -r ~/.config/systemd/user/estui.service ~/.config/systemd/user/estui.service.d ~/.local/bin/estui
+systemctl --user daemon-reload
+```
 
 ## Browsing large index lists
 

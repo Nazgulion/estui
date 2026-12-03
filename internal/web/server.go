@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"estui/internal/config"
 	"estui/internal/elastic"
 	"estui/internal/logging"
+	"estui/internal/systemd"
 )
 
 //go:embed all:static
@@ -104,6 +106,8 @@ type Server struct {
 	migrateJobs   []migrateJob
 	migrateActive bool
 	migrateCancel context.CancelFunc
+	// migrateDone is closed once the current run has checkpointed and ended.
+	migrateDone <-chan struct{}
 	// migratePreparing is set while a start or Continue is validating against
 	// the clusters. That work runs without migrateMu, so status stays readable.
 	migratePreparing bool
@@ -214,7 +218,10 @@ func staticHandler() http.Handler {
 
 func (s *Server) listenAddress() string { return fmt.Sprintf("127.0.0.1:%d", s.Port) }
 
-func (s *Server) Start() error {
+// Run serves the dashboard until ctx is cancelled, then shuts down cleanly
+// (see shutdown). It returns an error only if serving could not start or
+// failed.
+func (s *Server) Run(ctx context.Context) error {
 	release, err := acquireProcessLock(s.StatePath)
 	if err != nil {
 		return err
@@ -226,9 +233,59 @@ func (s *Server) Start() error {
 	if err := s.recoverPreview(); err != nil {
 		return fmt.Errorf("restore interrupted preview: %w", err)
 	}
-	s.Log.Info("web", "starting server on http://%s", s.listenAddress())
-	server := &http.Server{Addr: s.listenAddress(), Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
-	return server.ListenAndServe()
+	listener, err := net.Listen("tcp", s.listenAddress())
+	if err != nil {
+		return err
+	}
+	address := "http://" + listener.Addr().String()
+	server := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	s.Log.Info("web", "starting server on %s", address)
+	s.notify("READY=1\nSTATUS=Serving on " + address)
+
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	}
+	s.shutdown(server)
+	return nil
+}
+
+// shutdown stops taking requests, lets operations in progress finish, and
+// stops a running migration at a resumable checkpoint, as the Stop button
+// does: a delete or clone underway completes first. Nothing here has a time
+// limit; the service manager's stop timeout is the backstop.
+func (s *Server) shutdown(server *http.Server) {
+	s.notify("STOPPING=1\nSTATUS=Shutting down")
+	s.Log.Info("web", "shutting down")
+	requests, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := server.Shutdown(requests); err != nil {
+		s.Log.Warn("web", "requests still running after 30s; waiting for state changes to finish")
+	}
+	// State-changing requests hold operationMu throughout, so holding it
+	// means none is running, and any migration they started is visible.
+	s.operationMu.Lock()
+	defer s.operationMu.Unlock()
+	s.migrateMu.Lock()
+	stop, done := s.migrateCancel, s.migrateDone
+	s.migrateMu.Unlock()
+	if stop != nil {
+		s.notify("STATUS=Stopping the running migration at a resumable checkpoint")
+		s.Log.Info("migration", "stopping for shutdown; use Continue after restarting")
+		stop()
+		<-done
+	}
+	_ = server.Close()
+	s.Log.Info("web", "stopped")
+}
+
+func (s *Server) notify(state string) {
+	if err := systemd.Notify(state); err != nil {
+		s.Log.Warn("web", "notify service manager: %v", err)
+	}
 }
 
 // handleIndices lists the indices of one side ("source" or "target").

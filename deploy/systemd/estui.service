@@ -1,0 +1,29 @@
+# estui as a systemd user service. Install or update it with
+# deploy/systemd/install.sh, which builds the binary and points the service at
+# your config (see README, "Run as a systemd service").
+[Unit]
+Description=estui, local Elasticsearch migration dashboard
+Documentation=https://github.com/Nazgulion/estui#readme
+# Give up after three failed starts in two minutes, such as a bad config or
+# another estui already running.
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=notify
+# install.sh overrides this in estui.service.d/config.conf. Migration state
+# (migration_state.json) and a relative log_file live beside this file.
+Environment=ESTUI_CONFIG=%h/.config/estui/config.yaml
+ExecStart=%h/.local/bin/estui ${ESTUI_CONFIG}
+Restart=on-failure
+RestartSec=5
+# Stopping lets in-progress operations finish and checkpoints a running
+# migration (a delete or clone underway completes first). Use Continue after
+# the next start.
+TimeoutStopSec=5min
+# The config holds credentials; keep new files private.
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

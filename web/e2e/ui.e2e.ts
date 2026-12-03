@@ -73,4 +73,17 @@ test.describe('estui web UI', () => {
     await page.keyboard.press('Escape')
     await expect(dialog).toBeHidden()
   })
+
+  test('opens the documentation and jumps between sections', async ({ page }) => {
+    await page.keyboard.press('?')
+    const dialog = page.getByRole('dialog', { name: 'Documentation' })
+    await expect(dialog.getByRole('heading', { name: 'Overview' })).toBeVisible()
+    await dialog.getByRole('navigation').getByRole('button', { name: 'Troubleshooting' }).click()
+    await expect(dialog.getByRole('heading', { name: 'Troubleshooting' })).toBeInViewport()
+    await expect(dialog.getByRole('heading', { name: 'Overview' })).not.toBeInViewport()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await page.getByRole('button', { name: 'Docs' }).click()
+    await expect(dialog).toBeVisible()
+  })
 })
