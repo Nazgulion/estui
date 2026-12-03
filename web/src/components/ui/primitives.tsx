@@ -19,7 +19,7 @@ export function Button({
   return (
     <button
       type={type}
-      className={cx(styles.button, variant !== 'primary' && styles[variant], small && styles.small, className)}
+      className={cx(styles.button, styles[variant], small && styles.small, className)}
       {...props}
     />
   )

@@ -53,7 +53,7 @@ export function ConnectionRow({ side, connections, info, disk, tag, saved, actio
   const dot = connections.dot(side)
   return (
     <form className={styles.row} onSubmit={submit} aria-label={`${name} connection`}>
-      {showNodeName && <span className={styles.node}>{name}:</span>}
+      {showNodeName && <span className={styles.node}>{name}</span>}
       <StatusDot state={dot} label={`${name}: ${dotLabels[dot]}`} />
       <TextInput
         ref={connections.register(side)}

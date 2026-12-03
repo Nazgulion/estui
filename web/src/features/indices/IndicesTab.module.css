@@ -1,18 +1,31 @@
 .title {
-  font-weight: 700;
-  color: var(--primary);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
 }
 .filter {
-  width: 180px;
+  width: 240px;
   flex: none;
+  margin-left: auto;
 }
+/* The bulk-action bar stays in reach below the list. */
 .actions {
+  position: sticky;
+  bottom: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 0;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  background: rgb(14 16 23 / 85%);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 -10px 30px -12px rgb(0 0 0 / 70%);
+  backdrop-filter: blur(12px);
 }
 .count {
+  margin: 0 auto 0 6px;
   color: var(--muted);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }

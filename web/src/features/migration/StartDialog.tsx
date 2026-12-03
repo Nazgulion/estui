@@ -51,14 +51,14 @@ export function StartDialog({ plan, onSubmit, onClose }: Props) {
         </Button>
       }
     >
+      <p className={dialogStyles.message}>
+        By default, source indices must already be write-blocked so the source and destination can be
+        independently compared. The live-copy option below adds no source write block, temporarily opens closed
+        sources, restores their initial state, and verifies captured documents only. Destinations are
+        write-blocked during verification, then closed with the source’s original write-block state. Aliases
+        are not automatically copied.
+      </p>
       <div className={styles.facts}>
-        <p className={dialogStyles.message}>
-          By default, source indices must already be write-blocked so the source and destination can be
-          independently compared. The live-copy option below adds no source write block, temporarily opens closed
-          sources, restores their initial state, and verifies captured documents only. Destinations are
-          write-blocked during verification, then closed with the source’s original write-block state. Aliases
-          are not automatically copied.
-        </p>
         <div>
           <strong>{plan.names.length}</strong> indices will be migrated
         </div>

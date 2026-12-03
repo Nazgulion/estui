@@ -218,7 +218,7 @@ export function MigrationTab(props: Props) {
               value={form.description}
               onChange={(event) => { props.onFormChange({ ...form, description: event.target.value }) }}
             />
-            <Button disabled={selectedRows.length === 0} onClick={openRemap}>
+            <Button variant="secondary" disabled={selectedRows.length === 0} onClick={openRemap}>
               Reindex with mapping
             </Button>
             <Button disabled={selectedRows.length === 0} onClick={openStart}>
@@ -227,7 +227,10 @@ export function MigrationTab(props: Props) {
           </div>
         </>
       ) : (
-        <p className={styles.locked}>🔒 Test both connections above to view indices</p>
+        <p className={styles.locked}>
+          <span className={styles.lockedIcon} aria-hidden="true">🔒</span>
+          Test both connections above to view indices
+        </p>
       ))}
 
       <History entries={dashboard.migration?.history ?? []} />

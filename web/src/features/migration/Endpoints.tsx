@@ -38,12 +38,18 @@ export function Endpoints({ clusters, connections, tags, onTagChange, direction,
       {row('source')}
       {!recovering && (
         <div className={styles.flip}>
-          <Button className={styles.flipButton} aria-label={`Flip direction (now ${forward ? 'Node A to Node B' : 'Node B to Node A'})`} onClick={onFlip}>
-            {label('source')}{' '}
-            <span className={styles.flipArrow} aria-hidden="true">
-              {forward ? '▶▶' : '◀◀'}
-            </span>{' '}
-            {label('target')}
+          <Button
+            variant="secondary"
+            className={styles.flipButton}
+            aria-label={`Flip direction (now ${forward ? 'Node A to Node B' : 'Node B to Node A'})`}
+            title="Flip direction"
+            onClick={onFlip}
+          >
+            <span data-from={forward || undefined}>{label('source')}</span>
+            <svg className={styles.flipArrow} data-reverse={!forward || undefined} viewBox="0 0 24 12" aria-hidden="true">
+              <path d="M1 6h20M16 1.5 21 6l-5 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span data-from={!forward || undefined}>{label('target')}</span>
           </Button>
         </div>
       )}

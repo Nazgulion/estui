@@ -46,7 +46,7 @@ export function QueryPreview({ side, selectedRows, query, onQueryChange }: Props
         void runPreview()
       }}
     >
-      <span aria-hidden="true">🔍</span>
+      <span className={styles.queryLabel}>Query</span>
       <TextInput
         type="search"
         aria-label="Lucene query"

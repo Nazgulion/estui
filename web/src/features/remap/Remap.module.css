@@ -6,16 +6,18 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
+  gap: 14px;
+  padding: 12px 14px;
   margin-bottom: 16px;
-  background: var(--bg);
+  background:
+    linear-gradient(90deg, rgb(143 128 255 / 7%), transparent 45%, transparent 55%, rgb(106 141 255 / 7%)),
+    var(--inset);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
 .routeLabel {
   display: block;
-  color: var(--muted-fg);
+  color: var(--muted);
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.6px;
@@ -28,13 +30,21 @@
   overflow-wrap: anywhere;
 }
 .routeArrow {
-  color: var(--muted-fg);
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--primary-line);
+  border-radius: 50%;
+  background: var(--primary-bg);
+  color: var(--primary-soft);
 }
 .index {
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  margin-bottom: 12px;
+  border-radius: var(--radius);
+  margin-bottom: 14px;
+  background: rgb(255 255 255 / 1.2%);
   overflow: hidden;
   font-size: 12px;
 }
@@ -42,16 +52,16 @@
   display: flex;
   align-items: baseline;
   gap: 10px;
-  padding: 9px 12px;
-  background: var(--bg);
+  padding: 10px 14px;
+  background: rgb(0 0 0 / 20%);
   border-bottom: 1px solid var(--border);
 }
 .indexHeading span {
   flex-shrink: 0;
   font-size: 10px;
   font-weight: 600;
-  color: var(--muted-fg);
-  letter-spacing: 0.4px;
+  color: var(--primary-soft);
+  letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 .indexHeading h3 {
@@ -61,8 +71,8 @@
 }
 .fields {
   display: grid;
-  gap: 12px;
-  padding: 12px;
+  gap: 14px;
+  padding: 14px;
 }
 .field {
   display: flex;
@@ -79,7 +89,6 @@
 .field select,
 .field textarea {
   width: 100%;
-  padding: 7px 9px;
   font-size: 12px;
 }
 .field input {
@@ -92,10 +101,21 @@
   tab-size: 2;
   font: 12px/1.6 var(--mono);
   padding: 10px 12px;
-  background: var(--bg);
-  border: 1px solid var(--border);
+  background: var(--inset);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   color: var(--text);
+  transition:
+    border-color 0.15s var(--ease),
+    box-shadow 0.15s var(--ease);
+}
+.field textarea::placeholder {
+  color: var(--muted);
+}
+.field textarea:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: var(--ring);
 }
 .toolbar {
   display: flex;
@@ -112,14 +132,18 @@
   color: var(--muted-fg);
 }
 .file::file-selector-button {
+  height: 26px;
   margin-right: 8px;
-  background: var(--surface-hi);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  background: rgb(255 255 255 / 4%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
   color: var(--text);
-  padding: 4px 8px;
-  font: inherit;
+  font: 600 11.5px var(--sans);
   cursor: pointer;
+}
+.file::file-selector-button:hover {
+  background: rgb(255 255 255 / 8%);
 }
 .options {
   display: grid;
@@ -148,13 +172,13 @@
   list-style: none;
   counter-reset: step;
   display: grid;
-  gap: 10px;
-  padding: 12px;
+  gap: 12px;
+  padding: 14px;
 }
 .steps li {
   position: relative;
   counter-increment: step;
-  padding-left: 29px;
+  padding-left: 32px;
   overflow-wrap: anywhere;
   color: var(--muted-fg);
 }
@@ -163,14 +187,22 @@
   position: absolute;
   left: 0;
   top: 0;
-  width: 19px;
-  height: 19px;
+  top: -1px;
+  width: 21px;
+  height: 21px;
   display: grid;
   place-items: center;
-  border: 1px solid var(--border);
+  border: 1px solid var(--primary-line);
   border-radius: 50%;
-  font-size: 10px;
-  color: var(--text);
+  background: var(--primary-bg);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--primary-soft);
+}
+.steps .destructive::before {
+  border-color: var(--danger-line);
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 .steps strong {
   color: var(--text);
@@ -190,7 +222,8 @@
   padding: 10px;
   max-height: 180px;
   overflow: auto;
-  background: var(--bg);
+  background: var(--inset);
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -200,6 +233,7 @@
 .note {
   padding: 10px 12px;
   margin-top: 12px;
+  background: rgb(255 255 255 / 2%);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   color: var(--muted-fg);
@@ -211,16 +245,15 @@
   gap: 9px;
   margin-top: 12px;
   padding: 10px 12px;
-  border: 1px solid rgb(244 63 94 / 40%);
+  border: 1px solid var(--danger-line);
   border-radius: var(--radius-sm);
-  background: rgb(244 63 94 / 3%);
+  background: var(--danger-bg);
   font-size: 12px;
   cursor: pointer;
 }
 .ack input {
-  flex-shrink: 0;
+  --check: var(--danger);
   margin-top: 2px;
-  accent-color: var(--danger);
 }
 .liveNote {
   color: var(--warn);

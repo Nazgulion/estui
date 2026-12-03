@@ -72,8 +72,31 @@ export function App({ pollInterval = 3000 }: { pollInterval?: number }) {
   return (
     <div className={styles.app}>
       <header className={styles.header}>
-        <span className={styles.logo}>✦ estui</span>
-        <h1 className={styles.subtitle}>Elasticsearch TUI</h1>
+        <div className={styles.brand}>
+          <Logo />
+          <span className={styles.logo}>estui</span>
+          <h1 className={styles.subtitle}>Elasticsearch TUI</h1>
+        </div>
+
+        <nav className={styles.tabs} role="tablist" aria-label="Sections">
+          {TABS.map(({ id, label }) => (
+            <button
+              key={id}
+              id={`tab-${id}`}
+              type="button"
+              role="tab"
+              className={styles.tab}
+              aria-selected={tab === id}
+              aria-controls="panel"
+              tabIndex={tab === id ? 0 : -1}
+              onKeyDown={onTabKey}
+              onClick={() => { setTab(id) }}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+
         <button
           type="button"
           className={styles.version}
@@ -85,25 +108,6 @@ export function App({ pollInterval = 3000 }: { pollInterval?: number }) {
           v{CURRENT_VERSION}
         </button>
       </header>
-
-      <nav className={styles.tabs} role="tablist" aria-label="Sections">
-        {TABS.map(({ id, label }) => (
-          <button
-            key={id}
-            id={`tab-${id}`}
-            type="button"
-            role="tab"
-            className={styles.tab}
-            aria-selected={tab === id}
-            aria-controls="panel"
-            tabIndex={tab === id ? 0 : -1}
-            onKeyDown={onTabKey}
-            onClick={() => { setTab(id) }}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
 
       <main id="panel" className={styles.main} role="tabpanel" aria-labelledby={`tab-${tab}`}>
         {notice && (
@@ -148,12 +152,36 @@ export function App({ pollInterval = 3000 }: { pollInterval?: number }) {
       </main>
 
       <footer className={styles.footer}>
-        <span>
+        <span className={styles.status}>
+          <span className={styles.statusDot} data-ok={dashboard.source.ok || undefined} aria-hidden="true" />
           {dashboard.source.indices.length} src · {dashboard.target.indices.length} tgt indices
+        </span>
+        <span className={styles.clusters}>
+          {(['source', 'target'] as const).map((side) => {
+            const name = dashboard[side].info?.cluster_name
+            return name ? <span key={side}>{side === 'source' ? 'A' : 'B'} · {name}</span> : null
+          })}
         </span>
       </footer>
 
       {showChangelog && <Changelog onClose={() => { setShowChangelog(false) }} />}
     </div>
+  )
+}
+
+/** The estui mark: a four-point star in the accent gradient. */
+function Logo() {
+  return (
+    <svg className={styles.mark} viewBox="0 0 32 32" aria-hidden="true">
+      <defs>
+        <linearGradient id="estui-mark" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#b59cff" />
+          <stop offset="1" stopColor="#6a8dff" />
+        </linearGradient>
+      </defs>
+      <rect width="32" height="32" rx="8" fill="#141724" />
+      <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" fill="none" stroke="#ffffff" strokeOpacity="0.1" />
+      <path d="M16 5c.9 5.6 4.4 9.1 11 11-6.6 1.9-10.1 5.4-11 11-.9-5.6-4.4-9.1-11-11 6.6-1.9 10.1-5.4 11-11z" fill="url(#estui-mark)" />
+    </svg>
   )
 }

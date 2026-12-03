@@ -171,7 +171,7 @@ export type Column = 'health' | 'status' | 'docs' | 'size' | 'created' | 'primar
 export const FULL_COLUMNS: readonly Column[] = ['health', 'status', 'docs', 'size', 'created', 'primary', 'replica']
 export const PANEL_COLUMNS: readonly Column[] = ['docs', 'size', 'created', 'status']
 
-const COLUMNS: Record<Column, { header: string; cell: (index: IndexRow) => ReactNode }> = {
+const COLUMNS: Record<Column, { header: string; numeric?: true; cell: (index: IndexRow) => ReactNode }> = {
   health: {
     header: 'Health',
     cell: (index) => (
@@ -185,8 +185,8 @@ const COLUMNS: Record<Column, { header: string; cell: (index: IndexRow) => React
     cell: (index) =>
       index.status === 'open' ? <span className={styles.open}>open</span> : <span className={styles.closed}>close</span>,
   },
-  docs: { header: 'Docs', cell: (index) => formatCount(index.doc_count) },
-  size: { header: 'Size', cell: (index) => index.size_human || '—' },
+  docs: { header: 'Docs', numeric: true, cell: (index) => formatCount(index.doc_count) },
+  size: { header: 'Size', numeric: true, cell: (index) => index.size_human || '—' },
   created: {
     header: 'Created (UTC)',
     cell: (index) => {
@@ -198,8 +198,8 @@ const COLUMNS: Record<Column, { header: string; cell: (index: IndexRow) => React
       )
     },
   },
-  primary: { header: 'Pri', cell: (index) => index.primary },
-  replica: { header: 'Rep', cell: (index) => index.replica },
+  primary: { header: 'Pri', numeric: true, cell: (index) => index.primary },
+  replica: { header: 'Rep', numeric: true, cell: (index) => index.replica },
 }
 
 interface IndexTableProps {
@@ -222,12 +222,12 @@ export function IndexTable({ label, rows, columns, selectable, selected, onToggl
       <table className={styles.table} aria-label={label} aria-multiselectable={canSelect || undefined}>
         <thead>
           <tr>
-            <th scope="col" aria-label="Selected">
+            <th scope="col" className={styles.select} aria-label="Selected">
               Sel
             </th>
             <th scope="col">Index</th>
             {columns.map((column) => (
-              <th scope="col" key={column}>
+              <th scope="col" key={column} data-numeric={COLUMNS[column].numeric}>
                 {COLUMNS[column].header}
               </th>
             ))}
@@ -244,7 +244,7 @@ export function IndexTable({ label, rows, columns, selectable, selected, onToggl
                 title={canSelect ? 'Select source index' : selectable}
                 onClick={canSelect ? () => { onToggle(index.name) } : undefined}
               >
-                <td>
+                <td className={styles.select}>
                   {canSelect ? (
                     <input
                       type="checkbox"
@@ -258,9 +258,11 @@ export function IndexTable({ label, rows, columns, selectable, selected, onToggl
                     '—'
                   )}
                 </td>
-                <td>{index.name}</td>
+                <td className={styles.name}>{index.name}</td>
                 {columns.map((column) => (
-                  <td key={column}>{COLUMNS[column].cell(index)}</td>
+                  <td key={column} data-numeric={COLUMNS[column].numeric}>
+                    {COLUMNS[column].cell(index)}
+                  </td>
                 ))}
               </tr>
             )

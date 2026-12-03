@@ -150,14 +150,14 @@ export function IndicesTab({ source, connections, view, onViewChange, selected, 
       </Card>
 
       <div className={styles.actions}>
-        <Button small title="Select every matching index across all pages" onClick={() => { selectMatches(true) }}>
+        <Button small variant="secondary" title="Select every matching index across all pages" onClick={() => { selectMatches(true) }}>
           All matches
         </Button>
-        <Button small variant="danger" title="Clear matching selections across all pages" onClick={() => { selectMatches(false) }}>
+        <Button small variant="secondary" title="Clear matching selections across all pages" onClick={() => { selectMatches(false) }}>
           Clear matches
         </Button>
         <span className={styles.count}>{selected.size} selected</span>
-        {(['delete', 'open', 'close'] as const).map((action) => (
+        {(['open', 'close', 'delete'] as const).map((action) => (
           <Button
             key={action}
             small

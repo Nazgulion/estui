@@ -46,10 +46,10 @@ export function IndexPanel({ label, heading, indices, cluster, view, onViewChang
           <span className={styles.panelCount}>
             {page.matches.length}/{indices.length}
           </span>
-          <Button small disabled={!isSource} title="Select every matching index across all pages" onClick={() => { selectMatches(true) }}>
+          <Button small variant="secondary" disabled={!isSource} title="Select every matching index across all pages" onClick={() => { selectMatches(true) }}>
             All matches
           </Button>
-          <Button small variant="danger" disabled={!isSource} title="Clear matching selections across all pages" onClick={() => { selectMatches(false) }}>
+          <Button small variant="secondary" disabled={!isSource} title="Clear matching selections across all pages" onClick={() => { selectMatches(false) }}>
             Clear matches
           </Button>
         </div>

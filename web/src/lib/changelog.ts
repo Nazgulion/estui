@@ -14,6 +14,7 @@ export const RELEASES: readonly Release[] = [
     summary: 'Rebuilt web interface and a Stop button',
     changes: [
       ['Changed', 'The web interface was rebuilt. Refreshing no longer loses focus, scroll position or open sections, and a host you are typing is kept until a connection test succeeds. Errors appear on the page and risky actions ask in a dialog instead of browser pop-ups.'],
+      ['Changed', 'A redesigned dark theme: one top bar for sections, status pills and right-aligned numbers in index tables, and the selection and start actions kept in reach at the bottom of the page.'],
       ['Added', 'Stop a running migration after confirming. The current index is left resumable and Continue picks it up again.'],
       ['Improved', 'While Continue reverifies completed copies, the page stays responsive and shows that verification is in progress; Continue, Check Compat and Abandon are locked until it finishes.'],
       ['Improved', 'An unreachable cluster keeps its configured address in the reconnect field. Node tags are remembered between visits.'],

@@ -28,7 +28,9 @@ export function Changelog({ onClose }: { onClose: () => void }) {
           <ul className={styles.changes}>
             {release.changes.map(([kind, text]) => (
               <li key={text}>
-                <span className={styles.kind}>{kind}</span>
+                <span className={styles.kind} data-kind={kind.toLowerCase()}>
+                  {kind}
+                </span>
                 <span>{text}</span>
               </li>
             ))}
