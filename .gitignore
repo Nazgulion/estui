@@ -1,1 +1,26 @@
+# Build output
 /estui
+
+# Runtime files written next to config.yaml
+*.log
+*.log.gz
+migration_state.json
+migration_state.json.lock
+.migration-state-*
+
+# Local agent tooling (not part of estui)
+/run.py
+/memory/
+/context/
+/graph/
+/loop/
+/checkpoints/
+/.memory_store.json
+__pycache__/
+*.pyc
+
+# Frontend toolchain (web/). The built UI in internal/web/static is committed.
+/web/node_modules/
+/web/coverage/
+/web/test-results/
+/web/playwright-report/
