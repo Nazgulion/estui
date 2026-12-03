@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l main.go internal)" || { gofmt -l main.go internal; exit 1; }
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - run: go build -o /dev/null .
+
+  web:
+    name: Web UI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: npm ci
+      - name: Typecheck, lint, unit tests and build
+        run: npm run check
+      # The build is embedded into the binary, so it must match its source.
+      - name: Committed build is up to date
+        run: |
+          if [ -n "$(git status --porcelain -- ../internal/web/static)" ]; then
+            git status --short -- ../internal/web/static
+            echo "::error::internal/web/static is stale; run 'npm run build' in web/ and commit the result"
+            exit 1
+          fi
+      - name: End-to-end tests (Google Chrome)
+        run: npm run e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-traces
+          path: web/test-results
+          retention-days: 7
+
+  integration:
+    name: Elasticsearch ${{ matrix.version }} integration
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["7.17.16", "8.17.0", "9.0.0"]
+    services:
+      source:
+        image: docker.elastic.co/elasticsearch/elasticsearch:${{ matrix.version }}
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: "false"
+          ES_JAVA_OPTS: -Xms512m -Xmx512m
+        ports: ["9200:9200"]
+        options: >-
+          --health-cmd "curl -fs http://localhost:9200/_cluster/health"
+          --health-interval 5s --health-timeout 5s --health-retries 40
+      target:
+        image: docker.elastic.co/elasticsearch/elasticsearch:${{ matrix.version }}
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: "false"
+          ES_JAVA_OPTS: -Xms512m -Xmx512m
+        ports: ["9201:9200"]
+        options: >-
+          --health-cmd "curl -fs http://localhost:9200/_cluster/health"
+          --health-interval 5s --health-timeout 5s --health-retries 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Integration suite against disposable clusters
+        env:
+          ESTUI_TEST_SOURCE: http://127.0.0.1:9200
+          ESTUI_TEST_TARGET: http://127.0.0.1:9201
+        run: go test ./internal/web -run '^TestElasticsearchIntegration$' -count=1 -v -timeout=10m

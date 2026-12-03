@@ -9,7 +9,28 @@ version; the notes are bundled into the binary and work offline.
 
 ## Run
 
-Configure `sources`, `targets`, and optionally `port` in `config.yaml`, then run:
+Configure `sources`, `targets`, and optionally `port` in `config.yaml`, then run.
+The file must exist; estui does not generate one.
+
+```yaml
+port: 8082
+sources:
+  - name: production
+    hosts: [https://es-a.example:9200]
+    username: elastic          # or api_key: ...
+    password: changeme
+    ca_cert: /path/to/ca.pem   # optional; insecure_skip_verify is refused
+targets:
+  - name: staging
+    hosts: [https://es-b.example:9200]
+    api_key: ...
+```
+
+Credentials belong to a host. When the UI connects to, reconnects to, or swaps
+roles with any configured host, that host's credentials and CA are reused;
+unconfigured hosts are contacted without credentials.
+
+
 
 ```bash
 go run .
@@ -113,10 +134,10 @@ Full document readback and mapping checks precede any original removal.
   writers first, then apply `PUT /your-index/_block/write` and check its result.
   estui does not unblock sources. Keep them blocked until the entire migration
   and recovery verification finish. Disabled or filtered `_source` is rejected.
-- New transfers use scroll/bulk through the configured, authenticated source
-  connection. `remote_reindex_host` and `force_scroll` are retained for old
-  configuration/checkpoint compatibility; new remote native tasks are disabled.
-  This avoids trusting a different address from the destination's network.
+- Transfers use scroll/bulk through the configured, authenticated source
+  connection; native remote reindex is never started. This avoids trusting a
+  different address from the destination's network. The retired
+  `remote_reindex_host` and `force_scroll` settings are ignored if present.
 - When destination names already exist on another cluster, the UI asks whether
   to create `<name>_reindex_<unique suffix>` (the default) or overwrite the same
   name. Overwrite requires an explicit data-loss acknowledgement, current cluster
@@ -160,6 +181,13 @@ Full document readback and mapping checks precede any original removal.
   lifecycle deletion/rollover, template changes, or another migration tool on
   involved indices. This is an offline copy workflow, not continuous replication.
   Use fixed query date boundaries instead of relative `now` expressions.
+- **Stop** on the Migration Jobs card cancels a running migration. The current
+  index fails with a resumable checkpoint, its partial copy is retained, and
+  closed indices are restored as on any failure. Deleting or cloning an index
+  is allowed to finish first, so Stop never makes a destructive step uncertain.
+  Use Continue to resume or Abandon to give up.
+- Each index keeps its most recent 200 log lines; progress is logged at most
+  every 5 seconds and is otherwise shown by the progress bar.
 - The app stops at the first failure. Continue rechecks previously completed
   copies against their saved fingerprints before skipping them. It verifies
   source and destination cluster/index identities and restarts unfinished copies.
@@ -235,13 +263,11 @@ converted; start a separate copy instead.
 ```bash
 go test -race ./... -count=1
 go vet ./...
-node --test internal/web/ui_regression_test.cjs
 go build -o /tmp/estui .
 ```
 
 Default tests use mocks and temporary localhost servers, including process-kill
 recovery and document-corruption detection. They do not read configured clusters.
-JavaScript regression tests run from Go when Node.js is installed.
 
 Opt-in integration tests require two **disposable** Elasticsearch clusters:
 
@@ -263,106 +289,31 @@ Optional `ESTUI_TEST_SOURCE_API_KEY`, `ESTUI_TEST_TARGET_API_KEY`,
 The supplied Docker Compose file is a development fixture with security disabled;
 its ports bind only to loopback. Do not use it as production configuration.
 
-## Agent memory tools
+## Web UI
 
-
-Agent runtime for opencode sessions. Implements the **Agents, Loops, Graphs** and **Context vs Memory** patterns from Anthropic's agent engineering guides.
-
-Drop this into any project folder and your LLM agent (opencode) gains persistent memory, session lifecycle, and context monitoring.
-
-## Quick start
+The UI source is in `web/` (React 19, strict TypeScript, Vite, CSS modules). Its
+production build is committed to `internal/web/static` and embedded into the
+binary, so building or running estui needs only Go. Node.js 22.12 or later is
+needed only to change the UI:
 
 ```bash
-# Copy into your project
-cp -r template/* my-project/
-
-cd my-project
-python3 run.py status    # verify clean start
+cd web
+npm ci
+npm run dev     # hot-reloading UI; proxies /api to ESTUI_URL (default http://localhost:8080)
+npm run check   # typecheck, lint, Vitest + Testing Library, then rebuild internal/web/static
+npm run e2e     # builds estui and drives it in Google Chrome against read-only fake clusters
 ```
 
-## Usage during a session
+Commit the rebuilt `internal/web/static` together with UI source changes; CI
+fails when the committed build differs from a fresh one. The page is served with
+a strict Content-Security-Policy (scripts and styles from estui only), and all API
+calls go through the typed client in `web/src/api`. The end-to-end run uses its
+own temporary config, state and cache directories, so it never touches a running
+estui or a real cluster, and it fails if the UI sends any write to a cluster.
 
-The agent (opencode) invokes `python3 run.py` as needed:
+## Continuous integration
 
-```bash
-# Set goal + checkpoint
-python3 run.py goal "Build authentication system"
-python3 run.py cp "Starting auth module"
-
-# Log decisions and actions as work progresses
-python3 run.py decide "Use JWT tokens" "Stateless, standard, well-supported"
-python3 run.py did "auth_design" "code_review" "How to structure auth?" "Use middleware pattern with JWT verification"
-
-# Log failures with root cause
-python3 run.py failed "attempted simple token" "Token didn't refresh properly" "Missing refresh token rotation logic"
-
-# Store durable facts
-python3 run.py remember "Auth middleware sits before route handlers, extracts JWT from Authorization header"
-
-# Search memory (tiered: working -> episodic -> semantic)
-python3 run.py recall "authentication JWT"
-
-# Monitor context window usage
-python3 run.py usage 140000     # check at ~70%
-python3 run.py usage 180000     # check at ~90% — ORANGE warning triggers checkpoint
-
-# Save session for restore later
-python3 run.py save
-
-# On new session, restore context
-python3 run.py restore
-```
-
-## Context monitoring levels
-
-| Level   | Threshold | Action |
-|---------|-----------|--------|
-| GREEN   | 0-70%     | Work normally |
-| YELLOW  | 70-85%    | Write checkpoint, summarize completed work |
-| ORANGE  | 85-95%    | Checkpoint now, compress history, finish current step, save |
-| RED     | 95%+      | Emergency: checkpoint everything, compress, save, continue in new session |
-
-## Memory types
-
-| Type     | Purpose | Lifespan |
-|----------|---------|----------|
-| working  | Current task state (goal, session ID, output format) | TTL-based (default 2h) |
-| episodic | Actions, decisions, failures — what happened | Confidence decay over time |
-| semantic | Durable facts and domain knowledge | Permanent (until maintenance) |
-
-## Files generated (auto-created)
-
-```
-my-project/
-├── .memory_store.json      # All memory entries
-├── .context_history.json   # Context window tracking
-├── checkpoints/            # Checkpoint JSON files
-└── sessions/               # Session summary JSON files
-```
-
-## Architecture
-
-```
-run.py           CLI entry point (the agent's console)
-memory/          Memory system
-  schemas.py     MemoryEntry, Checkpoint, SessionSummary types
-  store.py       Thread-safe in-memory KV store with TTL + confidence
-  episodic.py    Action/decision/failure logging
-  checkpoint.py  File-based checkpoint + session persistence
-  retrieval.py   Tiered retrieval (working -> episodic -> semantic + budget)
-loop/            Loop system
-  self_check.py  Hard criteria that can fail, rubric-based verification
-  runner.py      Iterate -> check -> keep/discard -> stop
-graph/           Graph system
-  node.py        Nodes, edges, fake edge test, dependency detection
-  diamond.py     Parallel fan-out -> converge pattern
-  checker.py     Triple-check verification with fresh context
-context/         Context engineering
-  assembler.py   Strategic placement, token budgeting, history trimming
-  compressor.py  Tool output truncation, rolling window, summarization
-  monitor.py     Context usage estimation + threshold warnings
-```
-
-## Requirements
-
-Python 3.10+. No external dependencies for core modules.
+`.github/workflows/ci.yml` runs on every push to `main` and every pull request:
+gofmt, `go vet`, `go test -race` and a build; the web checks, the build
+freshness check and the end-to-end tests; and the integration suite against
+disposable Elasticsearch 7.17, 8.17 and 9.0 cluster pairs.
