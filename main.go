@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -12,69 +13,60 @@ import (
 )
 
 func main() {
-	cfgPath := "config.yaml"
-
-	flagPort := flag.Int("port", 0, "web server port (overrides port in config.yaml)")
+	port := flag.Int("port", 0, "web server port (overrides port in config.yaml)")
 	flag.Parse()
-
-	if len(flag.Args()) > 0 {
-		cfgPath = flag.Args()[0]
+	cfgPath := "config.yaml"
+	if flag.NArg() > 0 {
+		cfgPath = flag.Arg(0)
 	}
-
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
+	if err := run(cfgPath, *port); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
 
+// run serves the web UI until the server fails. Returning instead of exiting
+// lets deferred cleanup, such as flushing the log, always run.
+func run(cfgPath string, portOverride int) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
+	}
 	port := cfg.Port
-	if *flagPort != 0 {
-		port = *flagPort
+	if portOverride != 0 {
+		port = portOverride
 	}
 
 	log := logging.New(cfg.LogFile, logging.ParseLevel(cfg.LogLevel))
 	defer log.Close()
-
 	log.Info("app", "starting estui web on port %d (log: %s, level: %s)", port, cfg.LogFile, cfg.LogLevel)
+	fail := func(err error) error {
+		log.Error("app", "%v", err)
+		return err
+	}
 
 	if len(cfg.Sources) == 0 {
-		log.Error("app", "no sources configured")
-		fmt.Fprintf(os.Stderr, "No source Elasticsearch configured\n")
-		os.Exit(1)
+		return fail(errors.New("no source Elasticsearch configured"))
 	}
 	if len(cfg.Targets) == 0 {
-		log.Error("app", "no targets configured")
-		fmt.Fprintf(os.Stderr, "No target Elasticsearch configured\n")
-		os.Exit(1)
+		return fail(errors.New("no target Elasticsearch configured"))
 	}
-
 	srcClient, err := elastic.NewClient(cfg.Sources[0], log)
 	if err != nil {
-		log.Error("app", "source connection failed: %v", err)
-		fmt.Fprintf(os.Stderr, "Source connection failed: %v\n", err)
-		os.Exit(1)
+		return fail(fmt.Errorf("source connection failed: %w", err))
 	}
 	log.Info("app", "connected to source: %s", cfg.Sources[0].Name)
-
 	tgtClient, err := elastic.NewClient(cfg.Targets[0], log)
 	if err != nil {
-		log.Error("app", "target connection failed: %v", err)
-		fmt.Fprintf(os.Stderr, "Target connection failed: %v\n", err)
-		os.Exit(1)
+		return fail(fmt.Errorf("target connection failed: %w", err))
 	}
 	log.Info("app", "connected to target: %s", cfg.Targets[0].Name)
 
-	server := web.New(
-		srcClient, tgtClient,
-		cfg.Sources[0].ReindexURL(), cfg.Targets[0].ReindexURL(),
-		cfg.Sources[0], cfg.Targets[0], cfgPath,
-		log, port,
-	)
-
+	server := web.New(srcClient, tgtClient, cfg.Sources[0], cfg.Targets[0], cfgPath, log, port)
+	server.AddConnections(append(append([]config.ESConnection{}, cfg.Sources...), cfg.Targets...)...)
 	fmt.Printf("estui web server → http://localhost:%d\n", port)
 	if err := server.Start(); err != nil {
-		log.Error("app", "server error: %v", err)
-		fmt.Fprintf(os.Stderr, "Server error: %v\n", err)
-		os.Exit(1)
+		return fail(fmt.Errorf("server error: %w", err))
 	}
+	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -104,6 +105,40 @@ func optionalCatNumber(value *string) *int64 {
 	}
 	return &number
 }
+
+// IndexStatus returns "open" or "close" for one index without listing the
+// whole cluster.
+func (c *Client) IndexStatus(ctx context.Context, name string) (string, error) {
+	var indices []struct {
+		Name   string `json:"index"`
+		Status string `json:"status"`
+	}
+	err := c.jsonRequest(ctx, "GET", "/_cat/indices/"+url.PathEscape(name)+"?format=json&h=index,status&expand_wildcards=all", nil, &indices)
+	var status *StatusError
+	if errors.As(err, &status) && status.Code == 404 {
+		return "", indexNotFound(name)
+	}
+	if err != nil {
+		return "", fmt.Errorf("check index status: %w", err)
+	}
+	for _, idx := range indices {
+		if idx.Name == name {
+			if idx.Status != "open" && idx.Status != "close" {
+				return "", fmt.Errorf("unknown status for index %s: %q", name, idx.Status)
+			}
+			return idx.Status, nil
+		}
+	}
+	return "", indexNotFound(name)
+}
+
+// ErrIndexNotFound matches errors for an index that does not exist.
+var ErrIndexNotFound = errors.New("index not found")
+
+type indexNotFound string
+
+func (e indexNotFound) Error() string        { return "index " + string(e) + " not found" }
+func (e indexNotFound) Is(target error) bool { return target == ErrIndexNotFound }
 
 func (c *Client) GetIndexDetail(ctx context.Context, name string) (*IndexDetail, error) {
 	resp, err := c.es.Indices.Get(
@@ -311,31 +346,39 @@ func (c *Client) GetDiskStats(ctx context.Context) (*DiskStats, error) {
 		return nil, fmt.Errorf("cluster stats returned incomplete or invalid disk capacity")
 	}
 	ds := &DiskStats{TotalBytes: *total, AvailableBytes: *available, TotalHuman: formatBytes(*total), AvailableHuman: formatBytes(*available), UsedPercent: int(float64(*total-*available) / float64(*total) * 100)}
-	settingsResp, err := c.es.Cluster.GetSettings(c.es.Cluster.GetSettings.WithContext(ctx), c.es.Cluster.GetSettings.WithIncludeDefaults(true))
+	// Capacity remains useful if the watermark settings cannot be read.
+	if w, ok := c.diskWatermarks(ctx); ok {
+		ds.WatermarkLow, ds.WatermarkHigh, ds.WatermarkFlood = w["low"], w["high"], w["flood_stage"]
+	}
+	return ds, nil
+}
+
+// diskWatermarks returns the effective low, high and flood_stage disk
+// watermarks, preferring transient over persistent over default settings.
+func (c *Client) diskWatermarks(ctx context.Context) (map[string]string, bool) {
+	resp, err := c.es.Cluster.GetSettings(c.es.Cluster.GetSettings.WithContext(ctx), c.es.Cluster.GetSettings.WithIncludeDefaults(true))
 	if err != nil {
-		return ds, nil
-	} // Capacity remains useful if settings cannot be read.
-	defer settingsResp.Body.Close()
-	if settingsResp.IsError() {
-		return ds, nil
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.IsError() {
+		return nil, false
 	}
 	var settings map[string]map[string]any
-	if err := json.NewDecoder(settingsResp.Body).Decode(&settings); err != nil {
-		return ds, nil
+	if err := json.NewDecoder(resp.Body).Decode(&settings); err != nil {
+		return nil, false
 	}
-	watermark := func(key string) string {
+	out := map[string]string{}
+	for _, key := range []string{"low", "high", "flood_stage"} {
 		for _, layer := range []string{"transient", "persistent", "defaults"} {
 			// Setting supports nested as well as flat setting keys.
-			value := Setting(&IndexDetail{Settings: map[string]any{"index": settings[layer]}}, "cluster.routing.allocation.disk.watermark."+key)
-			if value != nil {
-				return fmt.Sprint(value)
+			if value := Setting(&IndexDetail{Settings: map[string]any{"index": settings[layer]}}, "cluster.routing.allocation.disk.watermark."+key); value != nil {
+				out[key] = fmt.Sprint(value)
+				break
 			}
 		}
-		return ""
 	}
-	ds.WatermarkLow, ds.WatermarkHigh, ds.WatermarkFlood = watermark("low"), watermark("high"), watermark("flood_stage")
-
-	return ds, nil
+	return out, true
 }
 
 func strVal(s *string, fallback ...string) string {
@@ -358,36 +401,6 @@ func parseInt64(s string) int64 {
 	var v int64
 	fmt.Sscanf(s, "%d", &v)
 	return v
-}
-
-func parseSizeString(s string) int64 {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0
-	}
-	var value float64
-	var unit string
-	fmt.Sscanf(s, "%f%s", &value, &unit)
-	unit = strings.ToLower(unit)
-	switch unit {
-	case "b", "":
-		return int64(value)
-	case "kb":
-		return int64(value * 1024)
-	case "mb":
-		return int64(value * 1024 * 1024)
-	case "gb":
-		return int64(value * 1024 * 1024 * 1024)
-	case "tb":
-		return int64(value * 1024 * 1024 * 1024 * 1024)
-	case "pb":
-		return int64(value * 1024 * 1024 * 1024 * 1024 * 1024)
-	default:
-		// Try parsing as bytes
-		var v int64
-		fmt.Sscanf(s, "%d", &v)
-		return v
-	}
 }
 
 func formatBytes(b int64) string {

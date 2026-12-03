@@ -25,7 +25,7 @@ type RemapOptions struct {
 }
 type RemapState struct {
 	Options         RemapOptions    `json:"options"`
-	Phase           string          `json:"phase,omitempty"`
+	Phase           RemapPhase      `json:"phase,omitempty"`
 	BackupIndex     string          `json:"backup_index,omitempty"`
 	BackupUUID      string          `json:"backup_uuid,omitempty"`
 	BackupHash      string          `json:"backup_hash,omitempty"`
@@ -37,8 +37,17 @@ type RemapState struct {
 func (r RemapState) enabled() bool {
 	return len(r.Options.Mapping) > 0 && !bytes.Equal(bytes.TrimSpace(r.Options.Mapping), []byte("null"))
 }
-func (r RemapState) uncertain() bool     { return r.Phase == "delete_pending" }
 func removesOriginal(action string) bool { return action == "delete" || action == "backup" }
+
+// equalJSON compares two JSON documents ignoring insignificant whitespace, so
+// a mapping checkpoint still matches after it is re-indented in the state file.
+func equalJSON(a, b []byte) bool {
+	var ca, cb bytes.Buffer
+	if json.Compact(&ca, a) != nil || json.Compact(&cb, b) != nil {
+		return false
+	}
+	return bytes.Equal(ca.Bytes(), cb.Bytes())
+}
 
 func decodeMapping(raw json.RawMessage, index string) (map[string]any, error) {
 	raw = bytes.TrimSpace(raw)
@@ -169,16 +178,8 @@ func checkRemapMapping(ctx context.Context, c *elastic.Client, j *migrateJob) er
 	}
 	return nil
 }
-func (s *Server) remapCheckpoint(j *migrateJob, phase string) error {
-	migrateMu.Lock()
-	j.Remap.Phase = phase
-	j.Status = "verifying"
-	migrateMu.Unlock()
-	return s.updateStateFromJob(j)
-}
-
 func (s *Server) finishRemap(ctx context.Context, src, dst *elastic.Client, j *migrateJob) error {
-	if j.Remap.uncertain() {
+	if j.Remap.Phase.Uncertain() {
 		return fmt.Errorf("original deletion outcome is unknown; manual reconciliation required")
 	}
 	if j.Remap.SourceDeleted {
@@ -190,8 +191,8 @@ func (s *Server) finishRemap(ctx context.Context, src, dst *elastic.Client, j *m
 	if err := s.finishCopy(ctx, src, dst, j); err != nil {
 		return err
 	}
-	if j.Remap.Phase == "copying" {
-		if err := s.remapCheckpoint(j, "copied"); err != nil {
+	if j.Remap.Phase == RemapCopying {
+		if err := s.setRemapPhase(j, RemapCopied); err != nil {
 			return err
 		}
 	}
@@ -202,155 +203,141 @@ func (s *Server) finishRemap(ctx context.Context, src, dst *elastic.Client, j *m
 		}
 	}
 	if removesOriginal(action) {
-		if !j.Remap.Options.ConfirmRemoval {
-			return fmt.Errorf("source removal was not explicitly confirmed")
-		}
-		// Recheck the new copy after the full backup, immediately before removal.
-		if err := checkRemapMapping(ctx, dst, j); err != nil {
-			return err
-		}
-		if err := s.finishCopy(ctx, src, dst, j); err != nil {
-			return err
-		}
-		if _, _, err := s.validateClusters(ctx, GetState().Active); err != nil {
-			return err
-		}
-		if err := verifyIdentity(ctx, src, j.SourceIndex, j.SourceUUID, true); err != nil {
-			return err
-		}
-		// Close verified output before deletion; failure cannot strand an unfinished copy.
-		if err := dst.CloseIndex(ctx, j.TargetIndex); err != nil {
-			return err
-		}
-		if err := s.remapCheckpoint(j, "delete_pending"); err != nil {
-			return err
-		}
-		jobLog(j, "removing confirmed original %s after destination verification", j.SourceIndex)
-		if err := src.DeleteIndex(ctx, j.SourceIndex); err != nil {
-			return err
-		}
-		migrateMu.Lock()
-		j.Remap.SourceDeleted = true
-		migrateMu.Unlock()
-		if err := s.remapCheckpoint(j, "deleted"); err != nil {
+		if err := s.removeOriginal(ctx, src, dst, j); err != nil {
 			return err
 		}
 	}
-	migrateMu.Lock()
-	j.Remap.Phase = "complete"
-	j.Status = "completed"
-	migrateMu.Unlock()
-	return nil
+	return s.completeRemap(j)
+}
+
+// completeRemap marks a mapping reindex and its index as finished.
+func (s *Server) completeRemap(j *migrateJob) error {
+	s.migrateMu.Lock()
+	if !j.Remap.Phase.CanBecome(RemapComplete) {
+		s.migrateMu.Unlock()
+		return fmt.Errorf("invalid mapping-reindex step for %s: %q → %q", j.SourceIndex, j.Remap.Phase, RemapComplete)
+	}
+	j.Remap.Phase = RemapComplete
+	s.migrateMu.Unlock()
+	return s.setStatus(j, StatusCompleted)
 }
 
 func (s *Server) backupOriginal(ctx context.Context, src *elastic.Client, j *migrateJob) error {
-	r := j.Remap
-	if r.Phase != "backup_verified" {
-		name := r.Options.BackupIndex
-		if r.Phase == "backup_copying" {
-			// Retain any interrupted backup. Never refill an existing partially copied index.
-			var err error
-			name, err = newCopyName(r.BackupIndex, false)
-			if err != nil {
-				return err
-			}
-			migrateMu.Lock()
-			j.RetainedTargets = append(j.RetainedTargets, r.BackupIndex)
-			migrateMu.Unlock()
-		}
-		detail, err := src.GetIndexDetail(ctx, j.SourceIndex)
-		if err != nil {
-			return err
-		}
-		if _, err := elastic.SourceIdentity(detail); err != nil {
-			return err
-		}
-		mapping, err := json.Marshal(detail.Mappings)
-		if err != nil {
-			return err
-		}
-		migrateMu.Lock()
-		j.Remap.BackupIndex = name
-		j.Remap.BackupUUID = ""
-		j.Remap.OriginalMapping = mapping
-		migrateMu.Unlock()
-		if err := s.remapCheckpoint(j, "backup_copying"); err != nil {
-			return err
-		}
-		if err := src.CheckTemplates(ctx, name); err != nil {
-			return err
-		}
-		if err := src.CreateIndexFromSource(ctx, name, detail); err != nil {
-			return err
-		}
-		uuid, err := migrationIndexUUID(ctx, src, name)
-		if err != nil {
-			return err
-		}
-		migrateMu.Lock()
-		j.Remap.BackupUUID = uuid
-		migrateMu.Unlock()
-		if err := s.updateStateFromJob(j); err != nil {
-			return err
-		}
-		jobLog(j, "backing up all original documents and mapping to source cluster index %s", name)
-		copyJob := &migrateJob{SourceIndex: j.SourceIndex, TargetIndex: name}
-		if err := copyDocuments(ctx, src, src, copyJob); err != nil {
-			return err
-		}
-		if err := src.BlockWrites(ctx, name); err != nil {
+	if j.Remap.Phase != RemapBackupVerified {
+		if err := s.copyBackup(ctx, src, j); err != nil {
 			return err
 		}
 	}
-	r = j.Remap
-	fingerprint, err := verifyCopy(ctx, src, src, j.SourceIndex, r.BackupIndex, j.SourceUUID, r.BackupUUID, "")
+	return s.verifyBackup(ctx, src, j)
+}
+
+// copyBackup copies the original index, mapping and documents, into a fresh
+// backup index on the source cluster and write-blocks it.
+func (s *Server) copyBackup(ctx context.Context, src *elastic.Client, j *migrateJob) error {
+	r := j.Remap
+	name := r.Options.BackupIndex
+	if r.Phase == RemapBackupCopying {
+		// Retain any interrupted backup. Never refill an existing partially copied index.
+		var err error
+		if name, err = newCopyName(r.BackupIndex, false); err != nil {
+			return err
+		}
+		s.migrateMu.Lock()
+		j.RetainedTargets = append(j.RetainedTargets, r.BackupIndex)
+		s.migrateMu.Unlock()
+	}
+	detail, err := src.GetIndexDetail(ctx, j.SourceIndex)
 	if err != nil {
 		return err
 	}
-	detail, err := src.GetIndexDetail(ctx, r.BackupIndex)
-	if err != nil {
+	if _, err := elastic.SourceIdentity(detail); err != nil {
 		return err
 	}
 	mapping, err := json.Marshal(detail.Mappings)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(mapping, r.OriginalMapping) {
+	s.migrateMu.Lock()
+	j.Remap.BackupIndex = name
+	j.Remap.BackupUUID = ""
+	j.Remap.OriginalMapping = mapping
+	s.migrateMu.Unlock()
+	if err := s.setRemapPhase(j, RemapBackupCopying); err != nil {
+		return err
+	}
+	if err := src.CheckTemplates(ctx, name); err != nil {
+		return err
+	}
+	if err := src.CreateIndexFromSource(ctx, name, detail); err != nil {
+		return err
+	}
+	uuid, err := migrationIndexUUID(ctx, src, name)
+	if err != nil {
+		return err
+	}
+	s.migrateMu.Lock()
+	j.Remap.BackupUUID = uuid
+	s.migrateMu.Unlock()
+	if err := s.updateStateFromJob(j); err != nil {
+		return err
+	}
+	s.jobLog(j, "backing up all original documents and mapping to source cluster index %s", name)
+	copyJob := &migrateJob{SourceIndex: j.SourceIndex, IndexCheckpoint: IndexCheckpoint{TargetIndex: name}}
+	if err := s.copyDocuments(ctx, src, src, copyJob); err != nil {
+		return err
+	}
+	return src.BlockWrites(ctx, name)
+}
+
+// verifyBackup checks the backup's documents against the original, and both
+// mappings against the one recorded before copying, then closes the backup.
+func (s *Server) verifyBackup(ctx context.Context, src *elastic.Client, j *migrateJob) error {
+	r := j.Remap
+	fingerprint, err := verifyCopy(ctx, src, src, j.SourceIndex, r.BackupIndex, j.SourceUUID, r.BackupUUID, "")
+	if err != nil {
+		return err
+	}
+	if same, err := mappingMatches(ctx, src, r.BackupIndex, r.OriginalMapping); err != nil {
+		return err
+	} else if !same {
 		return fmt.Errorf("backup mapping does not match original mapping")
 	}
-	currentSource, err := src.GetIndexDetail(ctx, j.SourceIndex)
-	if err != nil {
+	if same, err := mappingMatches(ctx, src, j.SourceIndex, r.OriginalMapping); err != nil {
 		return err
-	}
-	currentMapping, err := json.Marshal(currentSource.Mappings)
-	if err != nil {
-		return err
-	}
-	if !bytes.Equal(currentMapping, r.OriginalMapping) {
+	} else if !same {
 		return fmt.Errorf("source mapping changed while backing up")
 	}
-	if r.Phase == "backup_verified" && (fingerprint.Hash != r.BackupHash || fingerprint.Count != r.BackupCount) {
+	if r.Phase == RemapBackupVerified && (fingerprint.Hash != r.BackupHash || fingerprint.Count != r.BackupCount) {
 		return fmt.Errorf("backup differs from its checkpoint")
 	}
 	if err := src.CloseIndex(ctx, r.BackupIndex); err != nil {
 		return err
 	}
-	migrateMu.Lock()
+	s.migrateMu.Lock()
 	j.Remap.BackupHash = fingerprint.Hash
 	j.Remap.BackupCount = fingerprint.Count
-	migrateMu.Unlock()
-	return s.remapCheckpoint(j, "backup_verified")
+	s.migrateMu.Unlock()
+	return s.setRemapPhase(j, RemapBackupVerified)
+}
+
+// mappingMatches reports whether index's current mapping equals want.
+func mappingMatches(ctx context.Context, client *elastic.Client, index string, want []byte) (bool, error) {
+	detail, err := client.GetIndexDetail(ctx, index)
+	if err != nil {
+		return false, err
+	}
+	mapping, err := json.Marshal(detail.Mappings)
+	if err != nil {
+		return false, err
+	}
+	return equalJSON(mapping, want), nil
 }
 
 func (s *Server) completeDeletedRemap(ctx context.Context, src, dst *elastic.Client, j *migrateJob) error {
 	if err := s.verifyRemapAfterDeletion(ctx, src, dst, j); err != nil {
 		return err
 	}
-	migrateMu.Lock()
-	j.Remap.Phase = "complete"
-	j.Status = "completed"
-	migrateMu.Unlock()
-	return nil
+	return s.completeRemap(j)
 }
 
 func (s *Server) verifyRemapAfterDeletion(ctx context.Context, src, dst *elastic.Client, j *migrateJob) (err error) {
@@ -391,7 +378,7 @@ func (s *Server) verifyRemapAfterDeletion(ctx context.Context, src, dst *elastic
 			return err
 		}
 		raw, _ := json.Marshal(d.Mappings)
-		if !bytes.Equal(raw, r.OriginalMapping) {
+		if !equalJSON(raw, r.OriginalMapping) {
 			return fmt.Errorf("original backup mapping changed")
 		}
 	}
@@ -429,4 +416,41 @@ func fingerprintSavedIndex(ctx context.Context, c *elastic.Client, name, uuid st
 	}
 	err = verifyIdentity(ctx, c, name, uuid, false)
 	return
+}
+
+// removeOriginal deletes the source index once its new copy, and any backup,
+// has been verified again immediately before the deletion.
+func (s *Server) removeOriginal(ctx context.Context, src, dst *elastic.Client, j *migrateJob) error {
+	if !j.Remap.Options.ConfirmRemoval {
+		return fmt.Errorf("source removal was not explicitly confirmed")
+	}
+	// Recheck the new copy after the full backup, immediately before removal.
+	if err := checkRemapMapping(ctx, dst, j); err != nil {
+		return err
+	}
+	if err := s.finishCopy(ctx, src, dst, j); err != nil {
+		return err
+	}
+	if _, _, err := s.validateClusters(ctx, j.clusters, s.GetState().Active); err != nil {
+		return err
+	}
+	if err := verifyIdentity(ctx, src, j.SourceIndex, j.SourceUUID, true); err != nil {
+		return err
+	}
+	// Close verified output before deletion; failure cannot strand an unfinished copy.
+	if err := dst.CloseIndex(ctx, j.TargetIndex); err != nil {
+		return err
+	}
+	if err := s.setRemapPhase(j, RemapDeletePending); err != nil {
+		return err
+	}
+	s.jobLog(j, "removing confirmed original %s after destination verification", j.SourceIndex)
+	// Stop must not leave the deletion outcome unknown.
+	if err := src.DeleteIndex(context.WithoutCancel(ctx), j.SourceIndex); err != nil {
+		return err
+	}
+	s.migrateMu.Lock()
+	j.Remap.SourceDeleted = true
+	s.migrateMu.Unlock()
+	return s.setRemapPhase(j, RemapDeleted)
 }

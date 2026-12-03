@@ -15,7 +15,7 @@ func remapServer(t *testing.T, action string, local bool) (*Server, *fakeCluster
 	a.indexDocs = map[string]map[string]string{"test": {"tenant/original": `{"v":1}`}}
 	targetUUID := "dest"
 	if local {
-		s.Target, s.TargetCfg, s.TargetURL = s.Source, s.SourceCfg, s.SourceURL
+		s.conn.target, s.conn.targetCfg = s.conn.source, s.conn.sourceCfg
 		b = a
 		targetUUID = "source"
 	}
@@ -173,7 +173,7 @@ func TestRemapUncertainDeletionCannotReplayOrAbandon(t *testing.T) {
 	if st.Active == nil || st.Active.Indices[0].Remap.Phase != "delete_pending" {
 		t.Fatalf("%+v", st)
 	}
-	if err := LoadState(s.StatePath); err != nil {
+	if err := s.LoadState(); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/api/migrate/continue", "/api/migrate/abandon"} {
@@ -194,7 +194,7 @@ func TestRemapBackupRetryKeepsPartialAndMapping(t *testing.T) {
 	st := waitMigration(t, s)
 	targetUUID := st.Active.Indices[0].TargetUUID
 	a.failBulkIndex = ""
-	if err := LoadState(s.StatePath); err != nil {
+	if err := s.LoadState(); err != nil {
 		t.Fatal(err)
 	}
 	if w := call(s, "/api/migrate/continue", `{}`); w.Code != 200 {
@@ -230,11 +230,11 @@ func TestRemapCompletedRecoveryWithoutOriginal(t *testing.T) {
 			if changed == "backup mapping" {
 				a.indexMappings["original_test"] = map[string]any{}
 			}
-			SetActiveMigration(&ActiveMigration{Source: h.Source, Dest: h.Dest, Indices: h.Indices})
-			if err := SaveState(s.StatePath); err != nil {
+			s.SetActiveMigration(&ActiveMigration{Source: h.Source, Dest: h.Dest, Indices: h.Indices})
+			if err := s.SaveState(); err != nil {
 				t.Fatal(err)
 			}
-			if err := LoadState(s.StatePath); err != nil {
+			if err := s.LoadState(); err != nil {
 				t.Fatal(err)
 			}
 			want := 200
@@ -264,9 +264,8 @@ func TestMappingTextPreservesPrecisionAndWrappers(t *testing.T) {
 }
 func TestRemapReverseDirection(t *testing.T) {
 	s, a, b, req := remapServer(t, "backup", false)
-	s.Source, s.Target = s.Target, s.Source
-	s.SourceCfg, s.TargetCfg = s.TargetCfg, s.SourceCfg
-	s.SourceURL, s.TargetURL = s.TargetURL, s.SourceURL
+	s.conn.source, s.conn.target = s.conn.target, s.conn.source
+	s.conn.sourceCfg, s.conn.targetCfg = s.conn.targetCfg, s.conn.sourceCfg
 	req.SourceUUID, req.TargetUUID = "dest", "source"
 	req.Direction = "target->source"
 	if code, body := sendRemap(s, req); code != 200 {
@@ -291,10 +290,10 @@ func TestRemapMappingCheckedBeforeOriginalRemoval(t *testing.T) {
 	st := waitMigration(t, s)
 	idx := st.History[0].Indices[0]
 	b.indexMappings[idx.TargetIndex] = map[string]any{}
-	j := &migrateJob{SourceIndex: idx.Name, SourceUUID: idx.SourceUUID, TargetIndex: idx.TargetIndex, TargetUUID: idx.TargetUUID, Remap: idx.Remap}
+	j := &migrateJob{IndexCheckpoint: IndexCheckpoint{SourceUUID: idx.SourceUUID, TargetIndex: idx.TargetIndex, TargetUUID: idx.TargetUUID, Remap: idx.Remap}, SourceIndex: idx.Name}
 	j.Remap.Options.OriginalAction = "delete"
 	j.Remap.Phase = "copied"
-	if err := s.finishRemap(context.Background(), s.Source, s.Target, j); err == nil {
+	if err := s.finishRemap(context.Background(), s.conn.source, s.conn.target, j); err == nil {
 		t.Fatal("accepted changed mapping")
 	}
 	if countRequest(a, "DELETE /test") != 0 {
@@ -333,11 +332,11 @@ func TestRemapResumesAcknowledgedSourceDeletion(t *testing.T) {
 	// Also exercise restoration after interruption during completed-copy verification.
 	b.indices[idx.TargetIndex] = true
 	a.indices[idx.Remap.BackupIndex] = true
-	SetActiveMigration(&ActiveMigration{Source: h.Source, Dest: h.Dest, Indices: []IndexState{idx}})
-	if err := SaveState(s.StatePath); err != nil {
+	s.SetActiveMigration(&ActiveMigration{Source: h.Source, Dest: h.Dest, Indices: []IndexState{idx}})
+	if err := s.SaveState(); err != nil {
 		t.Fatal(err)
 	}
-	if err := LoadState(s.StatePath); err != nil {
+	if err := s.LoadState(); err != nil {
 		t.Fatal(err)
 	}
 	if w := call(s, "/api/migrate/continue", `{}`); w.Code != 200 {
@@ -363,7 +362,7 @@ func TestRemapInterruptedDestinationRetainsCustomMapping(t *testing.T) {
 		t.Fatal("expected failed copy")
 	}
 	b.failBulk = false
-	if err := LoadState(s.StatePath); err != nil {
+	if err := s.LoadState(); err != nil {
 		t.Fatal(err)
 	}
 	if w := call(s, "/api/migrate/continue", `{}`); w.Code != 200 {

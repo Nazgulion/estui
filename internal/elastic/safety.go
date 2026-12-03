@@ -41,7 +41,7 @@ func (c *Client) jsonRequest(ctx context.Context, method, endpoint string, body 
 		return err
 	}
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("%s %s: HTTP %d: %s", method, endpoint, resp.StatusCode, data)
+		return &StatusError{Method: method, Endpoint: endpoint, Code: resp.StatusCode, Body: string(data)}
 	}
 	if result != nil {
 		if err := json.Unmarshal(data, result); err != nil {
@@ -49,6 +49,17 @@ func (c *Client) jsonRequest(ctx context.Context, method, endpoint string, body 
 		}
 	}
 	return nil
+}
+
+// StatusError is a non-2xx Elasticsearch response.
+type StatusError struct {
+	Method, Endpoint string
+	Code             int
+	Body             string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("%s %s: HTTP %d: %s", e.Method, e.Endpoint, e.Code, e.Body)
 }
 
 // Setting accepts either nested settings or Elasticsearch's flat settings format.
@@ -174,45 +185,61 @@ func (c *Client) RefreshIndex(ctx context.Context, index string) error {
 // Creation must not publish aliases or activate lifecycle actions from templates.
 // Check all matching templates, including components, conservatively (even shadowed ones).
 func (c *Client) CheckTemplates(ctx context.Context, index string) error {
+	if err := c.checkLegacyTemplates(ctx, index); err != nil {
+		return err
+	}
+	return c.checkComposableTemplates(ctx, index)
+}
+
+// templateBody is the part of a template that can affect a new index.
+type templateBody struct {
+	Settings map[string]any `json:"settings"`
+	Aliases  map[string]any `json:"aliases"`
+}
+
+// unsafe reports whether the template would add aliases or lifecycle
+// settings, which could route writes to or roll over the copied index.
+func (t templateBody) unsafe() bool {
+	if len(t.Aliases) > 0 {
+		return true
+	}
+	raw, _ := json.Marshal(t.Settings)
+	return bytes.Contains(raw, []byte("lifecycle"))
+}
+
+func matchesAny(patterns []string, index string) bool {
+	for _, p := range patterns {
+		if ok, _ := path.Match(p, index); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) checkLegacyTemplates(ctx context.Context, index string) error {
 	var legacy map[string]struct {
-		IndexPatterns []string       `json:"index_patterns"`
-		Aliases       map[string]any `json:"aliases"`
-		Settings      map[string]any `json:"settings"`
+		IndexPatterns []string `json:"index_patterns"`
+		templateBody
 	}
 	if err := c.jsonRequest(ctx, "GET", "/_template", nil, &legacy); err != nil {
 		return err
 	}
-	unsafe := func(settings, aliases map[string]any) bool {
-		if len(aliases) > 0 {
-			return true
-		}
-		raw, _ := json.Marshal(settings)
-		return bytes.Contains(raw, []byte("lifecycle"))
-	}
-	matches := func(patterns []string) bool {
-		for _, p := range patterns {
-			if ok, _ := path.Match(p, index); ok {
-				return true
-			}
-		}
-		return false
-	}
 	for name, t := range legacy {
-		if matches(t.IndexPatterns) && unsafe(t.Settings, t.Aliases) {
+		if matchesAny(t.IndexPatterns, index) && t.unsafe() {
 			return fmt.Errorf("destination template %s supplies aliases or lifecycle settings", name)
 		}
 	}
-	type template struct {
-		Settings map[string]any `json:"settings"`
-		Aliases  map[string]any `json:"aliases"`
-	}
+	return nil
+}
+
+func (c *Client) checkComposableTemplates(ctx context.Context, index string) error {
 	var composable struct {
 		Templates []struct {
 			Name  string `json:"name"`
 			Value struct {
-				Patterns   []string `json:"index_patterns"`
-				Components []string `json:"composed_of"`
-				Template   template `json:"template"`
+				Patterns   []string     `json:"index_patterns"`
+				Components []string     `json:"composed_of"`
+				Template   templateBody `json:"template"`
 			} `json:"index_template"`
 		} `json:"index_templates"`
 	}
@@ -223,31 +250,37 @@ func (c *Client) CheckTemplates(ctx context.Context, index string) error {
 		return fmt.Errorf("destination returned no index_templates field")
 	}
 	for _, t := range composable.Templates {
-		if !matches(t.Value.Patterns) {
+		if !matchesAny(t.Value.Patterns, index) {
 			continue
 		}
-		if unsafe(t.Value.Template.Settings, t.Value.Template.Aliases) {
+		if t.Value.Template.unsafe() {
 			return fmt.Errorf("destination template %s supplies aliases or lifecycle settings", t.Name)
 		}
 		for _, name := range t.Value.Components {
-			var components struct {
-				Values []struct {
-					Value struct {
-						Template template `json:"template"`
-					} `json:"component_template"`
-				} `json:"component_templates"`
-			}
-			if err := c.jsonRequest(ctx, "GET", "/_component_template/"+url.PathEscape(name), nil, &components); err != nil {
+			if err := c.checkComponentTemplate(ctx, name); err != nil {
 				return err
 			}
-			if len(components.Values) != 1 {
-				return fmt.Errorf("cannot verify component template %s", name)
-			}
-			v := components.Values[0].Value.Template
-			if unsafe(v.Settings, v.Aliases) {
-				return fmt.Errorf("component template %s supplies aliases or lifecycle settings", name)
-			}
 		}
+	}
+	return nil
+}
+
+func (c *Client) checkComponentTemplate(ctx context.Context, name string) error {
+	var components struct {
+		Values []struct {
+			Value struct {
+				Template templateBody `json:"template"`
+			} `json:"component_template"`
+		} `json:"component_templates"`
+	}
+	if err := c.jsonRequest(ctx, "GET", "/_component_template/"+url.PathEscape(name), nil, &components); err != nil {
+		return err
+	}
+	if len(components.Values) != 1 {
+		return fmt.Errorf("cannot verify component template %s", name)
+	}
+	if components.Values[0].Value.Template.unsafe() {
+		return fmt.Errorf("component template %s supplies aliases or lifecycle settings", name)
 	}
 	return nil
 }
@@ -330,6 +363,22 @@ func (c *Client) WaitIndexGreen(ctx context.Context, index string) error {
 	}
 	if response.TimedOut || response.Status != "green" {
 		return fmt.Errorf("index %s must have green health before clone/replacement", index)
+	}
+	return nil
+}
+
+// WaitIndexAllocated waits until every primary shard of index is assigned, so
+// reads after opening an index do not fail on unallocated shards.
+func (c *Client) WaitIndexAllocated(ctx context.Context, index string) error {
+	var response struct {
+		Status   string `json:"status"`
+		TimedOut bool   `json:"timed_out"`
+	}
+	if err := c.jsonRequest(ctx, "GET", "/_cluster/health/"+url.PathEscape(index)+"?wait_for_status=yellow&timeout=60s", nil, &response); err != nil {
+		return err
+	}
+	if response.TimedOut || (response.Status != "yellow" && response.Status != "green") {
+		return fmt.Errorf("index %s primary shards were not allocated after opening", index)
 	}
 	return nil
 }

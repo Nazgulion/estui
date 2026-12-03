@@ -51,7 +51,6 @@ func NewClient(conn config.ESConnection, log *logging.Logger) (*Client, error) {
 	if len(conn.Hosts) != 1 {
 		return nil, fmt.Errorf("exactly one cluster endpoint is required; use a load balancer for multiple nodes")
 	}
-
 	endpoint, err := url.Parse(conn.Hosts[0])
 	if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
 		return nil, fmt.Errorf("endpoint must be an HTTP(S) URL without embedded credentials, query, or fragment")
@@ -59,60 +58,70 @@ func NewClient(conn config.ESConnection, log *logging.Logger) (*Client, error) {
 	if conn.Insecure {
 		return nil, fmt.Errorf("insecure_skip_verify is not permitted; configure a trusted CA instead")
 	}
-	esCfg := elasticsearch.Config{
+	base, err := newTransport(conn.CACert)
+	if err != nil {
+		return nil, err
+	}
+	log.Debug("elastic", "creating client for %s on %v", conn.Name, conn.Hosts)
+	transport := &versionTransport{base: base}
+	es, err := elasticsearch.NewClient(elasticsearch.Config{
 		Addresses:    conn.Hosts,
 		DisableRetry: true,
-		Transport: &http.Transport{
-			MaxIdleConnsPerHost:   10,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ResponseHeaderTimeout: 30 * time.Second,
-			DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		},
-	}
-
-	if conn.Username != "" {
-		esCfg.Username = conn.Username
-		esCfg.Password = conn.Password
-	}
-	if conn.APIKey != "" {
-		esCfg.APIKey = conn.APIKey
-	}
-
-	if conn.CACert != "" {
-		caCert, err := os.ReadFile(conn.CACert)
-		if err != nil {
-			return nil, fmt.Errorf("read CA cert: %w", err)
-		}
-		caCertPool := x509.NewCertPool()
-		if !caCertPool.AppendCertsFromPEM(caCert) {
-			return nil, fmt.Errorf("CA certificate contains no valid certificates")
-		}
-
-		esCfg.Transport = &http.Transport{
-			TLSClientConfig:       &tls.Config{RootCAs: caCertPool, MinVersion: tls.VersionTLS12},
-			ResponseHeaderTimeout: 30 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
-			DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		}
-	}
-
-	log.Debug("elastic", "creating client for %s on %v", conn.Name, conn.Hosts)
-	transport := &versionTransport{base: esCfg.Transport}
-	esCfg.Transport = transport
-
-	es, err := elasticsearch.NewClient(esCfg)
+		Username:     conn.Username,
+		Password:     conn.Password,
+		APIKey:       conn.APIKey,
+		Transport:    transport,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("create ES client: %w", err)
 	}
+	major, err := serverMajor(es)
+	if err != nil {
+		return nil, err
+	}
+	if major == 8 || major == 9 {
+		transport.apiVersion = 8
+	}
+	log.Info("elastic", "connected to %s at %v", conn.Name, conn.Hosts)
+	return &Client{es: es, cfg: conn}, nil
+}
 
+// newTransport returns an HTTP transport with bounded timeouts that trusts
+// caCertPath when one is given; otherwise the system roots.
+func newTransport(caCertPath string) (*http.Transport, error) {
+	base := &http.Transport{
+		MaxIdleConnsPerHost:   10,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+	}
+	if caCertPath == "" {
+		return base, nil
+	}
+	caCert, err := os.ReadFile(caCertPath)
+	if err != nil {
+		return nil, fmt.Errorf("read CA cert: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caCert) {
+		return nil, fmt.Errorf("CA certificate contains no valid certificates")
+	}
+	base.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	return base, nil
+}
+
+// serverMajor connects once and returns the cluster's major version, which
+// selects the API compatibility headers.
+func serverMajor(es *elasticsearch.Client) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	info, err := es.Info(es.Info.WithContext(ctx))
 	if err != nil {
-		return nil, fmt.Errorf("connect to ES: %w", err)
+		return 0, fmt.Errorf("connect to ES: %w", err)
 	}
 	defer info.Body.Close()
 	if info.IsError() {
-		return nil, fmt.Errorf("connect to ES: HTTP %d", info.StatusCode)
+		return 0, fmt.Errorf("connect to ES: HTTP %d", info.StatusCode)
 	}
 	var identity struct {
 		Version struct {
@@ -120,19 +129,10 @@ func NewClient(conn config.ESConnection, log *logging.Logger) (*Client, error) {
 		} `json:"version"`
 	}
 	if err := json.NewDecoder(info.Body).Decode(&identity); err != nil {
-		return nil, fmt.Errorf("read Elasticsearch version: %w", err)
+		return 0, fmt.Errorf("read Elasticsearch version: %w", err)
 	}
 	major, _, err := parseReleaseVersion(identity.Version.Number)
-	if err != nil {
-		return nil, err
-	}
-	if major == 8 || major == 9 {
-		transport.apiVersion = 8
-	}
-
-	log.Info("elastic", "connected to %s at %v", conn.Name, conn.Hosts)
-
-	return &Client{es: es, cfg: conn}, nil
+	return major, err
 }
 
 func (c *Client) ES() *elasticsearch.Client {

@@ -41,9 +41,9 @@ func TestElasticsearchIntegration(t *testing.T) {
 			live := strings.HasPrefix(mode, "live")
 			closedLive := strings.Contains(mode, "closed")
 			remap := strings.Contains(mode, "remap")
-			target, targetCfg, targetURL := target, targetCfg, targetURL
+			target, targetCfg := target, targetCfg
 			if mode == "local" || mode == "remap-local" || mode == "live-local" {
-				target, targetCfg, targetURL = source, sourceCfg, sourceURL
+				target, targetCfg = source, sourceCfg
 			}
 			existing := mode == "rename" || mode == "overwrite"
 			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -123,16 +123,11 @@ func TestElasticsearchIntegration(t *testing.T) {
 					}
 				}
 			}
-			migrateMu.Lock()
-			migrateActive = false
-			migrateJobs = nil
-			migrateMu.Unlock()
-			restoreState(MigrationState{})
-			s := New(source, target, sourceURL, targetURL, sourceCfg, targetCfg, "", log, 8080)
+			s := New(source, target, sourceCfg, targetCfg, "", log, 8080)
 			s.StatePath = filepath.Join(t.TempDir(), "state.json")
 			request := map[string]any{"indices": []string{name}, "collision_action": "rename", "allow_live_source": live}
 			if mode == "overwrite" {
-				a, b, err := s.validateClusters(ctx, nil)
+				a, b, err := s.validateClusters(ctx, s.clients(), nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -140,7 +135,7 @@ func TestElasticsearchIntegration(t *testing.T) {
 				request["overwrite_uuids"] = map[string]string{name: owned[1].uuid}
 			}
 			if remap {
-				a, b, err := s.validateClusters(ctx, nil)
+				a, b, err := s.validateClusters(ctx, s.clients(), nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -159,9 +154,9 @@ func TestElasticsearchIntegration(t *testing.T) {
 				t.Fatal(w.Code, w.Body.String())
 			}
 			for {
-				migrateMu.Lock()
-				active := migrateActive
-				migrateMu.Unlock()
+				s.migrateMu.Lock()
+				active := s.migrateActive
+				s.migrateMu.Unlock()
 				if !active {
 					break
 				}
@@ -171,7 +166,7 @@ func TestElasticsearchIntegration(t *testing.T) {
 				case <-time.After(100 * time.Millisecond):
 				}
 			}
-			state := GetState()
+			state := s.GetState()
 			// Record only checkpointed UUIDs for cleanup, even when the migration fails.
 			var idx IndexState
 			if state.Active != nil {
@@ -196,7 +191,7 @@ func TestElasticsearchIntegration(t *testing.T) {
 			if live {
 				wantStatus = "copied_live"
 			}
-			if state.Active != nil || idx.Status != wantStatus || idx.VerifiedCount != wantCount || idx.VerifiedHash == "" {
+			if state.Active != nil || string(idx.Status) != wantStatus || idx.VerifiedCount != wantCount || idx.VerifiedHash == "" {
 				t.Fatalf("migration failed: %+v", idx)
 			}
 			if (mode == "rename" || mode == "local") && idx.TargetIndex == name {
@@ -222,15 +217,15 @@ func TestElasticsearchIntegration(t *testing.T) {
 			// completion. Continue must re-read the saved copy and restore closed
 			// states, including when the mapping workflow removed the original.
 			history := state.History[0]
-			SetActiveMigration(&ActiveMigration{AllowLiveSource: history.AllowLiveSource, Source: history.Source, Dest: history.Dest, Query: history.Query, Direction: history.Direction, Indices: history.Indices})
-			if err := SaveState(s.StatePath); err != nil {
+			s.SetActiveMigration(&ActiveMigration{AllowLiveSource: history.AllowLiveSource, Source: history.Source, Dest: history.Dest, Query: history.Query, Direction: history.Direction, Indices: history.Indices})
+			if err := s.SaveState(); err != nil {
 				t.Fatal(err)
 			}
-			restoreState(MigrationState{})
-			if err := LoadState(s.StatePath); err != nil {
+			s.restoreState(MigrationState{})
+			if err := s.LoadState(); err != nil {
 				t.Fatal(err)
 			}
-			if w := call(s, "/api/migrate/continue", `{}`); w.Code != 200 || GetState().Active != nil {
+			if w := call(s, "/api/migrate/continue", `{}`); w.Code != 200 || s.GetState().Active != nil {
 				t.Fatal("continue failed:", w.Code, w.Body.String())
 			}
 			if status, err := previewIndexStatus(ctx, target, idx.TargetIndex); err != nil || status != "close" {
@@ -268,7 +263,7 @@ func TestElasticsearchIntegration(t *testing.T) {
 				if !idx.Remap.SourceDeleted || idx.Remap.BackupCount != 2 {
 					t.Fatalf("incomplete original backup: %+v", idx)
 				}
-				j := &migrateJob{SourceIndex: name, SourceUUID: idx.SourceUUID, TargetIndex: idx.TargetIndex, TargetUUID: idx.TargetUUID, VerifiedHash: idx.VerifiedHash, VerifiedCount: idx.VerifiedCount, Remap: idx.Remap}
+				j := &migrateJob{IndexCheckpoint: IndexCheckpoint{SourceUUID: idx.SourceUUID, TargetIndex: idx.TargetIndex, TargetUUID: idx.TargetUUID, VerifiedHash: idx.VerifiedHash, VerifiedCount: idx.VerifiedCount, Remap: idx.Remap}, SourceIndex: name}
 				if err := s.verifyRemapAfterDeletion(ctx, source, target, j); err != nil {
 					t.Fatal(err)
 				}

@@ -45,7 +45,7 @@ func (f *previewBackend) serve(w http.ResponseWriter, r *http.Request) {
 	switch path {
 	case "/":
 		_, _ = io.WriteString(w, `{"cluster_uuid":"preview-cluster","version":{"number":"8.17.0"}}`)
-	case "/_cat/indices":
+	case "/_cat/indices/test":
 		if f.listError {
 			w.WriteHeader(403)
 			_, _ = io.WriteString(w, `{"error":"status forbidden"}`)
@@ -59,6 +59,8 @@ func (f *previewBackend) serve(w http.ResponseWriter, r *http.Request) {
 			status = "close"
 		}
 		_ = json.NewEncoder(w).Encode([]map[string]string{{"index": "test", "status": status}})
+	case "/_cluster/health/test":
+		_, _ = io.WriteString(w, `{"status":"green","timed_out":false}`)
 	case "/test":
 		_, _ = io.WriteString(w, `{"test":{"settings":{"index":{"uuid":"preview-index"}},"mappings":{}}}`)
 	case "/test/_open":
@@ -119,8 +121,7 @@ func newPreviewServer(t *testing.T, f *previewBackend) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoreState(MigrationState{})
-	return &Server{Source: client, Target: client, SourceCfg: cfg, TargetCfg: cfg, StatePath: filepath.Join(t.TempDir(), "state.json"), Log: log}
+	return &Server{conn: clusterPair{source: client, target: client, sourceCfg: cfg, targetCfg: cfg}, StatePath: filepath.Join(t.TempDir(), "state.json"), Log: log}
 }
 
 func requestPreview(s *Server, ctx context.Context) *httptest.ResponseRecorder {
@@ -147,9 +148,9 @@ func TestPreviewRestoresOnlyOriginallyClosedIndex(t *testing.T) {
 			if !strings.Contains(f.query, `"query_string":{"query":"status:active"}`) {
 				t.Fatalf("query lost: %s", f.query)
 			}
-			want := "/,/_cat/indices,/test/_count"
+			want := "/,/_cat/indices/test,/test/_count"
 			if closed {
-				want = "/,/_cat/indices,/test/_open,/_cat/indices,/test/_count,/test/_close"
+				want = "/,/_cat/indices/test,/test/_open,/_cat/indices/test,/_cluster/health/test,/test/_count,/test/_close"
 			}
 			if got := previewOperations(f.requests); got != want {
 				t.Fatalf("sequence=%s want=%s", got, want)
@@ -272,7 +273,7 @@ func TestPreviewStopsWhenStateCannotBeVerifiedOrOpened(t *testing.T) {
 func previewOperations(requests []string) string {
 	filtered := []string{"/"}
 	for _, r := range requests {
-		if r == "/_cat/indices" || r == "/test/_open" || r == "/test/_close" || r == "/test/_count" {
+		if r == "/_cat/indices/test" || r == "/_cluster/health/test" || r == "/test/_open" || r == "/test/_close" || r == "/test/_count" {
 			filtered = append(filtered, r)
 		}
 	}

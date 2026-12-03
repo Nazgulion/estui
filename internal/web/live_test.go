@@ -28,8 +28,8 @@ func TestLiveCopyLeavesSourceUntouchedAndVerifiesCapturedDocuments(t *testing.T)
 			}
 			source, dest := a, b
 			if mode == "reverse" {
-				s.Source, s.Target = s.Target, s.Source
-				s.SourceCfg, s.TargetCfg = s.TargetCfg, s.SourceCfg
+				s.conn.source, s.conn.target = s.conn.target, s.conn.source
+				s.conn.sourceCfg, s.conn.targetCfg = s.conn.targetCfg, s.conn.sourceCfg
 				req.SourceUUID, req.TargetUUID = "dest", "source"
 				req.Direction = "target->source"
 			}
@@ -70,18 +70,18 @@ func TestLiveCopyLeavesSourceUntouchedAndVerifiesCapturedDocuments(t *testing.T)
 			// current source has changed; it must never block or reopen the source.
 			source.indexDocs["test"] = map[string]string{"later/new": `{"v":3}`}
 			h := st.History[0]
-			SetActiveMigration(&ActiveMigration{AllowLiveSource: true, Source: h.Source, Dest: h.Dest, Direction: h.Direction, Indices: h.Indices})
-			if err := SaveState(s.StatePath); err != nil {
+			s.SetActiveMigration(&ActiveMigration{AllowLiveSource: true, Source: h.Source, Dest: h.Dest, Direction: h.Direction, Indices: h.Indices})
+			if err := s.SaveState(); err != nil {
 				t.Fatal(err)
 			}
-			restoreState(MigrationState{})
-			if err := LoadState(s.StatePath); err != nil {
+			s.restoreState(MigrationState{})
+			if err := s.LoadState(); err != nil {
 				t.Fatal(err)
 			}
 			if w := call(s, "/api/migrate/continue", `{}`); w.Code != 200 {
 				t.Fatal(w.Code, w.Body.String())
 			}
-			if GetState().Active != nil {
+			if s.GetState().Active != nil {
 				t.Fatal("live checkpoint not completed")
 			}
 			if fakeWriteBlocked(dest, idx.TargetIndex) || dest.indices[idx.TargetIndex] {
@@ -159,7 +159,7 @@ func TestContinueCanOptIntoLiveCopyAndRetryWithoutSourceChanges(t *testing.T) {
 	}
 	partial := st.Active.Indices[0].TargetIndex
 	b.failBulk = false
-	if err := LoadState(s.StatePath); err != nil {
+	if err := s.LoadState(); err != nil {
 		t.Fatal(err)
 	}
 	if w := call(s, "/api/migrate/continue", `{}`); w.Code != 200 {
@@ -185,7 +185,7 @@ func TestLiveContinueRejectsDestinationTampering(t *testing.T) {
 	h := st.History[0]
 	idx := h.Indices[0]
 	b.indexDocs[idx.TargetIndex]["tenant/original"] = `{"tampered":true}`
-	SetActiveMigration(&ActiveMigration{AllowLiveSource: true, Source: h.Source, Dest: h.Dest, Indices: h.Indices})
+	s.SetActiveMigration(&ActiveMigration{AllowLiveSource: true, Source: h.Source, Dest: h.Dest, Indices: h.Indices})
 	if w := call(s, "/api/migrate/continue", `{}`); w.Code != 409 || !strings.Contains(w.Body.String(), "verification failed") {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -194,11 +194,11 @@ func TestLiveContinueRejectsDestinationTampering(t *testing.T) {
 
 func TestLiveContinueRejectsDestructiveCheckpoint(t *testing.T) {
 	s, a, b := testServer(t)
-	SetActiveMigration(&ActiveMigration{Source: ConnectionState{ClusterUUID: "source"}, Dest: ConnectionState{ClusterUUID: "dest"}, Indices: []IndexState{{Name: "test", Status: "failed", FinalIndex: "test", ReplacePhase: "delete_pending"}}})
+	s.SetActiveMigration(&ActiveMigration{Source: ConnectionState{ClusterUUID: "source"}, Dest: ConnectionState{ClusterUUID: "dest"}, Indices: []IndexState{{IndexCheckpoint: IndexCheckpoint{Status: "failed", FinalIndex: "test", ReplacePhase: "delete_pending"}, Name: "test"}}})
 	if w := call(s, "/api/migrate/continue", `{"allow_live_source":true}`); w.Code != 409 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if GetState().Active.AllowLiveSource {
+	if s.GetState().Active.AllowLiveSource {
 		t.Fatal("destructive checkpoint converted")
 	}
 	for _, cluster := range []*fakeCluster{a, b} {
@@ -269,7 +269,7 @@ func TestLiveCopyRestoresClosedSource(t *testing.T) {
 					t.Fatal(st.Active.Indices[0].Error)
 				}
 				a.failClose = false
-				if err := LoadState(s.StatePath); err != nil {
+				if err := s.LoadState(); err != nil {
 					t.Fatal(err)
 				}
 				if w := call(s, "/api/migrate/continue", `{}`); w.Code != 200 {
@@ -303,12 +303,12 @@ func TestLiveFinishedContinueRestoresClosedSource(t *testing.T) {
 			if corrupt {
 				b.indexDocs[h.Indices[0].TargetIndex]["tenant/original"] = `{"changed":true}`
 			}
-			SetActiveMigration(&ActiveMigration{AllowLiveSource: true, Source: h.Source, Dest: h.Dest, Indices: h.Indices})
-			if err := SaveState(s.StatePath); err != nil {
+			s.SetActiveMigration(&ActiveMigration{AllowLiveSource: true, Source: h.Source, Dest: h.Dest, Indices: h.Indices})
+			if err := s.SaveState(); err != nil {
 				t.Fatal(err)
 			}
-			restoreState(MigrationState{})
-			if err := LoadState(s.StatePath); err != nil {
+			s.restoreState(MigrationState{})
+			if err := s.LoadState(); err != nil {
 				t.Fatal(err)
 			}
 			wantCode := 200
@@ -370,12 +370,12 @@ func TestLiveDestinationWriteBlockMatchesCapturedSource(t *testing.T) {
 				h.Indices[0].SourceWriteBlocked = nil
 				b.writeBlocks[idx.TargetIndex] = true
 			}
-			SetActiveMigration(&ActiveMigration{AllowLiveSource: true, Source: h.Source, Dest: h.Dest, Indices: h.Indices})
-			if err := SaveState(s.StatePath); err != nil {
+			s.SetActiveMigration(&ActiveMigration{AllowLiveSource: true, Source: h.Source, Dest: h.Dest, Indices: h.Indices})
+			if err := s.SaveState(); err != nil {
 				t.Fatal(err)
 			}
-			restoreState(MigrationState{})
-			if err := LoadState(s.StatePath); err != nil {
+			s.restoreState(MigrationState{})
+			if err := s.LoadState(); err != nil {
 				t.Fatal(err)
 			}
 			if w := call(s, "/api/migrate/continue", `{}`); w.Code != 200 {

@@ -78,6 +78,12 @@ func (f *fakeCluster) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/_index_template":
 		write(map[string]any{"index_templates": []any{}})
 	case strings.HasPrefix(path, "/_cluster/health/"):
+		// Only the green-health precondition for clone/replacement is faulted;
+		// the yellow wait after opening an index always succeeds.
+		if r.URL.Query().Get("wait_for_status") != "green" {
+			write(map[string]any{"status": "green", "timed_out": false})
+			return
+		}
 		if f.replaceOnHealth {
 			f.indexUUIDs["test"] = "external-replacement"
 		}
@@ -143,6 +149,19 @@ func (f *fakeCluster) serve(w http.ResponseWriter, r *http.Request) {
 			list = append(list, map[string]string{"index": name, "uuid": fakeIndexUUID(f, name), "status": status, "docs.count": "1"})
 		}
 		write(list)
+	case strings.HasPrefix(path, "/_cat/indices/"):
+		name := strings.TrimPrefix(path, "/_cat/indices/")
+		open, exists := f.indices[name]
+		if !exists {
+			w.WriteHeader(404)
+			write(map[string]any{"error": map[string]string{"type": "index_not_found_exception"}, "status": 404})
+			return
+		}
+		status := "open"
+		if !open {
+			status = "close"
+		}
+		write([]map[string]string{{"index": name, "status": status}})
 	case strings.HasSuffix(path, "/_count") || path == "/_count":
 		write(map[string]int{"count": 1})
 	case path == "/_reindex":
@@ -340,13 +359,6 @@ func fakeWriteBlocked(f *fakeCluster, name string) bool {
 }
 func testServer(t *testing.T) (*Server, *fakeCluster, *fakeCluster) {
 	t.Helper()
-	migrateMu.Lock()
-	migrateActive = false
-	migrateJobs = nil
-	migrateMu.Unlock()
-	stateMu.Lock()
-	state = MigrationState{}
-	stateMu.Unlock()
 	log := logging.New(filepath.Join(t.TempDir(), "test.log"), logging.ERROR)
 	t.Cleanup(func() { _ = log.Close() })
 	a := &fakeCluster{uuid: "source", indices: map[string]bool{"test": true}, documents: map[string]string{}}
@@ -363,7 +375,7 @@ func testServer(t *testing.T) (*Server, *fakeCluster, *fakeCluster) {
 	}
 	src, srcCfg := makeClient(a)
 	dst, dstCfg := makeClient(b)
-	s := New(src, dst, srcCfg.Hosts[0], dstCfg.Hosts[0], srcCfg, dstCfg, "", log, 8080)
+	s := New(src, dst, srcCfg, dstCfg, "", log, 8080)
 	s.StatePath = filepath.Join(t.TempDir(), "state.json")
 	return s, a, b
 }
@@ -378,9 +390,9 @@ func waitMigration(t *testing.T, s *Server) MigrationState {
 	t.Helper()
 	deadline := time.After(3 * time.Second)
 	for {
-		migrateMu.Lock()
-		active := migrateActive
-		migrateMu.Unlock()
+		s.migrateMu.Lock()
+		active := s.migrateActive
+		s.migrateMu.Unlock()
 		if !active {
 			break
 		}
@@ -407,7 +419,7 @@ func TestSameClusterCreatesPrefixedCopy(t *testing.T) {
 	for _, direction := range []string{"source->target", "target->source"} {
 		t.Run(direction, func(t *testing.T) {
 			s, a, _ := testServer(t)
-			s.Target, s.TargetCfg, s.TargetURL = s.Source, s.SourceCfg, s.SourceURL
+			s.conn.target, s.conn.targetCfg = s.conn.source, s.conn.sourceCfg
 			w := call(s, "/api/migrate", `{"indices":["test"],"direction":"`+direction+`"}`)
 			if w.Code != 200 {
 				t.Fatalf("%d %s", w.Code, w.Body.String())
@@ -490,7 +502,7 @@ func TestMigrationPersistsEveryOutcome(t *testing.T) {
 				}
 				idx = saved.History[0].Indices[0]
 			}
-			if idx.Status != want || len(idx.Logs) == 0 {
+			if string(idx.Status) != want || len(idx.Logs) == 0 {
 				t.Fatalf("state=%+v want %s", idx, want)
 			}
 			if want == "completed" && idx.Transferred != 1 {
@@ -535,7 +547,7 @@ func TestResumePreservesOverwriteAndSkippedIndices(t *testing.T) {
 		t.Fatalf("bad saved state: %+v", first)
 	}
 	// Reload the serialized checkpoint, as on restart.
-	if err := LoadState(s.StatePath); err != nil {
+	if err := s.LoadState(); err != nil {
 		t.Fatal(err)
 	}
 	b.mu.Lock()
@@ -556,7 +568,7 @@ func TestResumePreservesOverwriteAndSkippedIndices(t *testing.T) {
 }
 func TestResumeChecksClusterIdentity(t *testing.T) {
 	s, _, b := testServer(t)
-	SetActiveMigration(&ActiveMigration{Source: ConnectionState{ClusterUUID: "source"}, Dest: ConnectionState{ClusterUUID: "original-dest"}, Indices: []IndexState{{Name: "test", Status: "failed"}}})
+	s.SetActiveMigration(&ActiveMigration{Source: ConnectionState{ClusterUUID: "source"}, Dest: ConnectionState{ClusterUUID: "original-dest"}, Indices: []IndexState{{IndexCheckpoint: IndexCheckpoint{Status: "failed"}, Name: "test"}}})
 	if w := call(s, "/api/migrate/continue", `{}`); w.Code != 409 {
 		t.Fatalf("wrong cluster accepted: %s", w.Body.String())
 	}
@@ -568,11 +580,11 @@ func TestResumeChecksClusterIdentity(t *testing.T) {
 }
 func TestConnectionChangeRejectedDuringMigration(t *testing.T) {
 	s, _, _ := testServer(t)
-	migrateMu.Lock()
-	migrateActive = true
-	migrateMu.Unlock()
-	defer func() { migrateMu.Lock(); migrateActive = false; migrateMu.Unlock() }()
-	for _, path := range []string{"/api/connect", "/api/test-source", "/api/test-dest"} {
+	s.migrateMu.Lock()
+	s.migrateActive = true
+	s.migrateMu.Unlock()
+	defer func() { s.migrateMu.Lock(); s.migrateActive = false; s.migrateMu.Unlock() }()
+	for _, path := range []string{"/api/test-source", "/api/test-dest"} {
 		if w := call(s, path, `{"host":"http://example.invalid"}`); w.Code != 409 {
 			t.Fatalf("connection switch accepted: %s", path)
 		}
@@ -591,12 +603,12 @@ func TestInitialCheckpointFailurePreventsWrites(t *testing.T) {
 	}
 }
 func TestStateSnapshotDoesNotAliasLiveState(t *testing.T) {
-	_, _, _ = testServer(t)
-	SetActiveMigration(&ActiveMigration{Indices: []IndexState{{Name: "test", Status: "queued", Logs: []string{"start"}}}})
-	snapshot := GetState()
+	s, _, _ := testServer(t)
+	s.SetActiveMigration(&ActiveMigration{Indices: []IndexState{{IndexCheckpoint: IndexCheckpoint{Status: "queued", Logs: []string{"start"}}, Name: "test"}}})
+	snapshot := s.GetState()
 	snapshot.Active.Indices[0].Status = "completed"
 	snapshot.Active.Indices[0].Logs[0] = "changed"
-	if got := GetState().Active.Indices[0]; got.Status != "queued" || got.Logs[0] != "start" {
+	if got := s.GetState().Active.Indices[0]; got.Status != "queued" || got.Logs[0] != "start" {
 		t.Fatalf("snapshot aliases state: %+v", got)
 	}
 }
@@ -642,8 +654,8 @@ func TestResumeReplacesItsOwnPartialCopy(t *testing.T) {
 func TestLegacyResumeDoesNotAuthorizeOverwrite(t *testing.T) {
 	s, _, b := testServer(t)
 	b.indices["test"] = true
-	SetActiveMigration(&ActiveMigration{Source: ConnectionState{ClusterUUID: "source"}, Dest: ConnectionState{ClusterUUID: "dest"}, Indices: []IndexState{{Name: "test", Status: "queued"}}})
-	if err := SaveState(s.StatePath); err != nil {
+	s.SetActiveMigration(&ActiveMigration{Source: ConnectionState{ClusterUUID: "source"}, Dest: ConnectionState{ClusterUUID: "dest"}, Indices: []IndexState{{IndexCheckpoint: IndexCheckpoint{Status: "queued"}, Name: "test"}}})
+	if err := s.SaveState(); err != nil {
 		t.Fatal(err)
 	}
 	if w := call(s, "/api/migrate/continue", `{}`); w.Code != 200 {
@@ -720,14 +732,14 @@ func TestContinueReattachesToRunningNativeTask(t *testing.T) {
 
 func TestLoadStateReplacesPreviousActiveState(t *testing.T) {
 	s, _, _ := testServer(t)
-	SetActiveMigration(&ActiveMigration{Indices: []IndexState{{Name: "test"}}})
+	s.SetActiveMigration(&ActiveMigration{Indices: []IndexState{{Name: "test"}}})
 	if err := os.WriteFile(s.StatePath, []byte(`{"history":[]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := LoadState(s.StatePath); err != nil {
+	if err := s.LoadState(); err != nil {
 		t.Fatal(err)
 	}
-	if GetState().Active != nil {
+	if s.GetState().Active != nil {
 		t.Fatal("load retained stale active migration")
 	}
 }
@@ -750,9 +762,9 @@ func TestMigrationCrashWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := New(source, target, sourceCfg.Hosts[0], targetCfg.Hosts[0], sourceCfg, targetCfg, "", log, 8080)
+	s := New(source, target, sourceCfg, targetCfg, "", log, 8080)
 	s.StatePath = os.Getenv("ESTUI_CRASH_STATE")
-	body := `{"indices":["index-1","index-2","index-3","index-4","index-5","index-6","index-7"],"overwrite":` + os.Getenv("ESTUI_CRASH_OVERWRITE") + `,"force_scroll":true,"allow_live_source":` + os.Getenv("ESTUI_CRASH_LIVE") + `}`
+	body := `{"indices":["index-1","index-2","index-3","index-4","index-5","index-6","index-7"],"overwrite":` + os.Getenv("ESTUI_CRASH_OVERWRITE") + `,"allow_live_source":` + os.Getenv("ESTUI_CRASH_LIVE") + `}`
 	if w := call(s, "/api/migrate", body); w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
@@ -779,8 +791,8 @@ func TestRestartContinuesAtInterruptedIndex(t *testing.T) {
 			b.mu.Unlock()
 			cmd := exec.Command(os.Args[0], "-test.run=^TestMigrationCrashWorker$", "-test.timeout=35s")
 			cmd.Env = append(os.Environ(),
-				"ESTUI_CRASH_WORKER=1", "ESTUI_CRASH_SOURCE="+s.SourceCfg.Hosts[0],
-				"ESTUI_CRASH_TARGET="+s.TargetCfg.Hosts[0], "ESTUI_CRASH_STATE="+s.StatePath,
+				"ESTUI_CRASH_WORKER=1", "ESTUI_CRASH_SOURCE="+s.conn.sourceCfg.Hosts[0],
+				"ESTUI_CRASH_TARGET="+s.conn.targetCfg.Hosts[0], "ESTUI_CRASH_STATE="+s.StatePath,
 				"ESTUI_CRASH_LOG="+filepath.Join(t.TempDir(), "worker.log"),
 				fmt.Sprintf("ESTUI_CRASH_OVERWRITE=%t", overwrite), fmt.Sprintf("ESTUI_CRASH_LIVE=%t", live))
 			output, err := os.Create(filepath.Join(t.TempDir(), "worker-output.log"))
@@ -811,10 +823,10 @@ func TestRestartContinuesAtInterruptedIndex(t *testing.T) {
 			_ = cmd.Wait()
 			stopped = true
 			// The test process never held the worker's memory. Load only its disk state.
-			if err := LoadState(s.StatePath); err != nil {
+			if err := s.LoadState(); err != nil {
 				t.Fatal(err)
 			}
-			checkpoint := GetState()
+			checkpoint := s.GetState()
 			if checkpoint.Active == nil {
 				t.Fatal("missing interrupted migration")
 			}
@@ -829,7 +841,7 @@ func TestRestartContinuesAtInterruptedIndex(t *testing.T) {
 				if i == 3 {
 					want = "running"
 				}
-				if idx.Status != want {
+				if string(idx.Status) != want {
 					t.Fatalf("index %d: %s want %s", i+1, idx.Status, want)
 				}
 			}
@@ -844,8 +856,11 @@ func TestRestartContinuesAtInterruptedIndex(t *testing.T) {
 			b.blockBulkIndex = ""
 			b.requests = nil
 			b.mu.Unlock()
-			restarted := New(s.Source, s.Target, s.SourceURL, s.TargetURL, s.SourceCfg, s.TargetCfg, "", s.Log, s.Port)
+			restarted := New(s.conn.source, s.conn.target, s.conn.sourceCfg, s.conn.targetCfg, "", s.Log, s.Port)
 			restarted.StatePath = s.StatePath
+			if err := restarted.LoadState(); err != nil {
+				t.Fatal(err)
+			}
 			if w := call(restarted, "/api/migrate/continue", `{}`); w.Code != 200 {
 				t.Fatalf("%d %s", w.Code, w.Body.String())
 			}
@@ -858,7 +873,7 @@ func TestRestartContinuesAtInterruptedIndex(t *testing.T) {
 				if live {
 					want = "copied_live"
 				}
-				if idx.Status != want {
+				if string(idx.Status) != want {
 					t.Fatalf("unfinished index: %+v", idx)
 				}
 			}
@@ -926,8 +941,8 @@ func TestResumeProtectsReplacedDestination(t *testing.T) {
 func TestContinueRecognizesNativeCompletionWhileStopped(t *testing.T) {
 	s, _, b := testServer(t)
 	seedNativeCheckpoint(t, s, b)
-	restoreState(MigrationState{})
-	if err := LoadState(s.StatePath); err != nil {
+	s.restoreState(MigrationState{})
+	if err := s.LoadState(); err != nil {
 		t.Fatal(err)
 	}
 	b.mu.Lock()
@@ -956,8 +971,8 @@ func seedNativeCheckpoint(t *testing.T, s *Server, b *fakeCluster) {
 	b.indices["test"] = true
 	b.indexUUIDs = map[string]string{"test": "native-target"}
 	b.indexDocs = map[string]map[string]string{"test": {"tenant/original": `{"v":1}`}}
-	SetActiveMigration(&ActiveMigration{Source: ConnectionState{ClusterUUID: "source"}, Dest: ConnectionState{ClusterUUID: "dest"}, Indices: []IndexState{{Name: "test", TargetIndex: "test", SourceUUID: "index-test", TargetUUID: "native-target", TaskID: "task:1", Status: "running"}}})
-	if err := SaveState(s.StatePath); err != nil {
+	s.SetActiveMigration(&ActiveMigration{Source: ConnectionState{ClusterUUID: "source"}, Dest: ConnectionState{ClusterUUID: "dest"}, Indices: []IndexState{{IndexCheckpoint: IndexCheckpoint{TargetIndex: "test", SourceUUID: "index-test", TargetUUID: "native-target", TaskID: "task:1", Status: "running"}, Name: "test"}}})
+	if err := s.SaveState(); err != nil {
 		t.Fatal(err)
 	}
 }

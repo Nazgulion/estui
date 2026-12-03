@@ -2,40 +2,64 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 )
 
-type IndexState struct {
-	AllowLiveSource bool       `json:"allow_live_source,omitempty"`
-	CapturedHash    string     `json:"captured_hash,omitempty"`
-	CapturedCount   int64      `json:"captured_count,omitempty"`
-	Remap           RemapState `json:"remap,omitempty"`
-	FinalIndex      string     `json:"final_index,omitempty"`
-	ReplaceUUID     string     `json:"replace_uuid,omitempty"`
-	ReplacePhase    string     `json:"replace_phase,omitempty"`
-	StageIndex      string     `json:"stage_index,omitempty"`
-	StageUUID       string     `json:"stage_uuid,omitempty"`
-	Local           bool       `json:"local,omitempty"`
+// IndexCheckpoint is the per-index recovery metadata shared by a running job
+// and its persisted state. Keeping it in one struct means a field added for
+// recovery cannot be silently dropped when a job is saved or resumed.
+type IndexCheckpoint struct {
+	AllowLiveSource bool             `json:"allow_live_source,omitempty"`
+	CapturedHash    string           `json:"captured_hash,omitempty"`
+	CapturedCount   int64            `json:"captured_count,omitempty"`
+	Remap           RemapState       `json:"remap,omitempty"`
+	FinalIndex      string           `json:"final_index,omitempty"`
+	ReplaceUUID     string           `json:"replace_uuid,omitempty"`
+	ReplacePhase    ReplacementPhase `json:"replace_phase,omitempty"`
+	StageIndex      string           `json:"stage_index,omitempty"`
+	StageUUID       string           `json:"stage_uuid,omitempty"`
+	Local           bool             `json:"local,omitempty"`
 
-	TargetIndex        string   `json:"target_index,omitempty"`
-	SourceUUID         string   `json:"source_uuid,omitempty"`
-	VerifiedHash       string   `json:"verified_hash,omitempty"`
-	VerifiedCount      int64    `json:"verified_count"`
-	RetainedTargets    []string `json:"retained_targets,omitempty"`
-	TargetUUID         string   `json:"target_uuid,omitempty"`
-	SourceWasClosed    *bool    `json:"source_was_closed,omitempty"`
-	SourceWriteBlocked *bool    `json:"source_write_blocked,omitempty"`
-	TaskID             string   `json:"task_id,omitempty"`
-	ReindexUncertain   bool     `json:"reindex_uncertain,omitempty"`
-	Name               string   `json:"name"`
-	DocsTotal          int64    `json:"docs_total"`
-	Status             string   `json:"status"`
-	Transferred        int64    `json:"transferred"`
-	Logs               []string `json:"logs,omitempty"`
-	Error              string   `json:"error,omitempty"`
+	TargetIndex        string    `json:"target_index,omitempty"`
+	SourceUUID         string    `json:"source_uuid,omitempty"`
+	VerifiedHash       string    `json:"verified_hash,omitempty"`
+	VerifiedCount      int64     `json:"verified_count"`
+	RetainedTargets    []string  `json:"retained_targets,omitempty"`
+	TargetUUID         string    `json:"target_uuid,omitempty"`
+	SourceWasClosed    *bool     `json:"source_was_closed,omitempty"`
+	SourceWriteBlocked *bool     `json:"source_write_blocked,omitempty"`
+	TaskID             string    `json:"task_id,omitempty"`
+	ReindexUncertain   bool      `json:"reindex_uncertain,omitempty"`
+	Status             JobStatus `json:"status"`
+	Error              string    `json:"error,omitempty"`
+	Logs               []string  `json:"logs,omitempty"`
+}
+
+// clone returns a copy that shares no slices or pointers with the original.
+func (c IndexCheckpoint) clone() IndexCheckpoint {
+	c.RetainedTargets = append([]string(nil), c.RetainedTargets...)
+	c.Logs = append([]string(nil), c.Logs...)
+	c.Remap.OriginalMapping = append([]byte(nil), c.Remap.OriginalMapping...)
+	c.Remap.Options.Mapping = append([]byte(nil), c.Remap.Options.Mapping...)
+	if c.SourceWasClosed != nil {
+		v := *c.SourceWasClosed
+		c.SourceWasClosed = &v
+	}
+	if c.SourceWriteBlocked != nil {
+		v := *c.SourceWriteBlocked
+		c.SourceWriteBlocked = &v
+	}
+	return c
+}
+
+type IndexState struct {
+	IndexCheckpoint
+	Name        string `json:"name"`
+	DocsTotal   int64  `json:"docs_total"`
+	Transferred int64  `json:"transferred"`
 }
 
 type ConnectionState struct {
@@ -55,7 +79,6 @@ type ActiveMigration struct {
 	Description     string          `json:"description"`
 	Query           string          `json:"query,omitempty"`
 	Direction       string          `json:"direction,omitempty"`
-	ForceScroll     bool            `json:"force_scroll,omitempty"`
 	Overwrite       *bool           `json:"overwrite,omitempty"`
 	Source          ConnectionState `json:"source"`
 	Dest            ConnectionState `json:"dest"`
@@ -77,19 +100,39 @@ type HistoryEntry struct {
 	CompletedAt     string          `json:"completed_at"`
 }
 
-var (
-	stateMu sync.Mutex
-	state   MigrationState
+const (
+	// maxJobLogs bounds the log kept per index in memory, in the checkpoint
+	// file and in every status response.
+	maxJobLogs   = 200
+	maxHistory   = 10
+	progressStep = 5 * time.Second
 )
 
-func LoadState(path string) error {
-	stateMu.Lock()
-	defer stateMu.Unlock()
+// appendLog adds a line and keeps only the most recent maxJobLogs entries.
+func appendLog(logs []string, line string) []string {
+	logs = append(logs, line)
+	if extra := len(logs) - maxJobLogs; extra > 0 {
+		logs = append(logs[:0:0], logs[extra:]...)
+	}
+	return logs
+}
 
-	data, err := os.ReadFile(path)
+func capLogs(logs []string) []string {
+	if extra := len(logs) - maxJobLogs; extra > 0 {
+		return append([]string(nil), logs[extra:]...)
+	}
+	return append([]string(nil), logs...)
+}
+
+// LoadState replaces the in-memory state with the checkpoint at s.StatePath.
+func (s *Server) LoadState() error {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+
+	data, err := os.ReadFile(s.StatePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			state = MigrationState{}
+			s.state = MigrationState{}
 			return nil
 		}
 		return err
@@ -98,22 +141,38 @@ func LoadState(path string) error {
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return err
 	}
-	state = loaded
+	// Older checkpoints stored every progress line; trim them on load.
+	trim := func(indices []IndexState) {
+		for i := range indices {
+			indices[i].Logs = capLogs(indices[i].Logs)
+		}
+	}
+	if loaded.Active != nil {
+		trim(loaded.Active.Indices)
+	}
+	for i := range loaded.History {
+		trim(loaded.History[i].Indices)
+	}
+	s.state = loaded
 	return nil
 }
 
-func SaveState(path string) error {
-	stateMu.Lock()
-	defer stateMu.Unlock()
-	if state.Active != nil {
-		state.Active.UpdatedAt = time.Now().Format(time.RFC3339)
+// SaveState atomically replaces the checkpoint at s.StatePath.
+func (s *Server) SaveState() error {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.StatePath == "" {
+		return fmt.Errorf("no migration state path configured")
 	}
-	data, err := json.MarshalIndent(state, "", "  ")
+	if s.state.Active != nil {
+		s.state.Active.UpdatedAt = time.Now().Format(time.RFC3339)
+	}
+	data, err := json.MarshalIndent(s.state, "", "  ")
 	if err != nil {
 		return err
 	}
 	// Replace atomically so interruption cannot leave a truncated checkpoint.
-	f, err := os.CreateTemp(filepath.Dir(path), ".migration-state-*")
+	f, err := os.CreateTemp(filepath.Dir(s.StatePath), ".migration-state-*")
 	if err != nil {
 		return err
 	}
@@ -128,11 +187,11 @@ func SaveState(path string) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err := os.Rename(f.Name(), path); err != nil {
+	if err := os.Rename(f.Name(), s.StatePath); err != nil {
 		return err
 	}
 	// Persist the directory entry as well as the checkpoint contents.
-	dir, err := os.Open(filepath.Dir(path))
+	dir, err := os.Open(filepath.Dir(s.StatePath))
 	if err != nil {
 		return err
 	}
@@ -140,142 +199,138 @@ func SaveState(path string) error {
 	return dir.Sync()
 }
 
-func GetState() MigrationState {
-	stateMu.Lock()
-	defer stateMu.Unlock()
-	return cloneState(state)
+// hasActiveMigration reports whether an unfinished migration is saved,
+// without copying the state.
+func (s *Server) hasActiveMigration() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.state.Active != nil
+}
+
+// GetState returns a deep copy so readers never race with updates.
+func (s *Server) GetState() MigrationState {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return cloneState(s.state)
 }
 
 func cloneState(value MigrationState) MigrationState {
-	// All fields are JSON data; cloning prevents readers from racing with updates.
-	data, _ := json.Marshal(value)
-	var copy MigrationState
-	_ = json.Unmarshal(data, &copy)
-	return copy
+	if value.Preview != nil {
+		p := *value.Preview
+		value.Preview = &p
+	}
+	value.Active = cloneActive(value.Active)
+	history := make([]HistoryEntry, len(value.History))
+	for i, h := range value.History {
+		h.Overwrite = cloneBool(h.Overwrite)
+		h.Indices = cloneIndices(h.Indices)
+		history[i] = h
+	}
+	if value.History == nil {
+		history = nil
+	}
+	value.History = history
+	return value
 }
 
-func SetActiveMigration(active *ActiveMigration) {
-	stateMu.Lock()
-	defer stateMu.Unlock()
-	state.Active = cloneState(MigrationState{Active: active}).Active
+func cloneActive(a *ActiveMigration) *ActiveMigration {
+	if a == nil {
+		return nil
+	}
+	c := *a
+	c.Overwrite = cloneBool(a.Overwrite)
+	c.Indices = cloneIndices(a.Indices)
+	return &c
 }
 
-func UpdateIndexState(name string, status string, transferred int64, log string) {
-	stateMu.Lock()
-	defer stateMu.Unlock()
-	if state.Active == nil {
+func cloneIndices(indices []IndexState) []IndexState {
+	if indices == nil {
+		return nil
+	}
+	out := make([]IndexState, len(indices))
+	for i, idx := range indices {
+		idx.IndexCheckpoint = idx.IndexCheckpoint.clone()
+		out[i] = idx
+	}
+	return out
+}
+
+func cloneBool(b *bool) *bool {
+	if b == nil {
+		return nil
+	}
+	v := *b
+	return &v
+}
+
+func (s *Server) SetActiveMigration(active *ActiveMigration) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.state.Active = cloneActive(active)
+}
+
+func (s *Server) setPreviewRecovery(value *PreviewRecovery) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.state.Preview = value
+}
+
+// CompleteMigration moves the active migration into history.
+func (s *Server) CompleteMigration() {
+	s.archiveActive("")
+}
+
+// AbandonMigration marks unfinished indices abandoned and moves the migration into history.
+func (s *Server) AbandonMigration() {
+	s.archiveActive(" (abandoned)")
+}
+
+func (s *Server) archiveActive(suffix string) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	a := s.state.Active
+	if a == nil {
 		return
 	}
-	for i := range state.Active.Indices {
-		if state.Active.Indices[i].Name == name {
-			state.Active.Indices[i].Status = status
-			if transferred >= 0 {
-				state.Active.Indices[i].Transferred = transferred
+	if suffix != "" {
+		for i := range a.Indices {
+			if !a.Indices[i].Status.Finished() {
+				a.Indices[i].Status = StatusAbandoned
 			}
-			if log != "" {
-				state.Active.Indices[i].Logs = append(state.Active.Indices[i].Logs, log)
-			}
-			return
 		}
-	}
-}
-
-func SetIndexError(name string, errMsg string) {
-	stateMu.Lock()
-	defer stateMu.Unlock()
-	if state.Active == nil {
-		return
-	}
-	for i := range state.Active.Indices {
-		if state.Active.Indices[i].Name == name {
-			state.Active.Indices[i].Status = "failed"
-			state.Active.Indices[i].Error = errMsg
-			return
-		}
-	}
-}
-
-func CompleteMigration() {
-	stateMu.Lock()
-	defer stateMu.Unlock()
-	if state.Active == nil {
-		return
 	}
 	h := HistoryEntry{
-		AllowLiveSource: state.Active.AllowLiveSource,
-		Overwrite:       state.Active.Overwrite,
-		Description:     state.Active.Description,
-		Query:           state.Active.Query,
-		Direction:       state.Active.Direction,
-		Source:          state.Active.Source,
-		Dest:            state.Active.Dest,
-		Indices:         state.Active.Indices,
-		StartedAt:       state.Active.StartedAt,
+		AllowLiveSource: a.AllowLiveSource,
+		Overwrite:       a.Overwrite,
+		Description:     a.Description + suffix,
+		Query:           a.Query,
+		Direction:       a.Direction,
+		Source:          a.Source,
+		Dest:            a.Dest,
+		Indices:         a.Indices,
+		StartedAt:       a.StartedAt,
 		CompletedAt:     time.Now().Format(time.RFC3339),
 	}
-	state.History = append([]HistoryEntry{h}, state.History...)
-	if len(state.History) > 10 {
-		state.History = state.History[:10]
+	s.state.History = append([]HistoryEntry{h}, s.state.History...)
+	if len(s.state.History) > maxHistory {
+		s.state.History = s.state.History[:maxHistory]
 	}
-	state.Active = nil
+	s.state.Active = nil
 }
 
-func AbandonMigration() {
-	stateMu.Lock()
-	defer stateMu.Unlock()
-	if state.Active == nil {
+// storeJob copies a job's progress into the active migration's checkpoint.
+func (s *Server) storeJob(j migrateJob) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.state.Active == nil {
 		return
 	}
-	for i := range state.Active.Indices {
-		if !indexFinished(state.Active.Indices[i].Status) {
-			state.Active.Indices[i].Status = "abandoned"
-		}
-	}
-	h := HistoryEntry{
-		AllowLiveSource: state.Active.AllowLiveSource,
-		Overwrite:       state.Active.Overwrite,
-		Description:     state.Active.Description + " (abandoned)",
-		Query:           state.Active.Query,
-		Direction:       state.Active.Direction,
-		Source:          state.Active.Source,
-		Dest:            state.Active.Dest,
-		Indices:         state.Active.Indices,
-		StartedAt:       state.Active.StartedAt,
-		CompletedAt:     time.Now().Format(time.RFC3339),
-	}
-	state.History = append([]HistoryEntry{h}, state.History...)
-	if len(state.History) > 10 {
-		state.History = state.History[:10]
-	}
-	state.Active = nil
-}
-
-func indexFinished(status string) bool {
-	return status == "completed" || status == "copied_live" || status == "skipped"
-}
-
-func storeJob(j migrateJob) {
-	stateMu.Lock()
-	defer stateMu.Unlock()
-	if state.Active == nil {
-		return
-	}
-	for i := range state.Active.Indices {
-		idx := &state.Active.Indices[i]
+	for i := range s.state.Active.Indices {
+		idx := &s.state.Active.Indices[i]
 		if idx.Name == j.SourceIndex {
-			idx.AllowLiveSource, idx.CapturedHash, idx.CapturedCount = j.AllowLiveSource, j.CapturedHash, j.CapturedCount
-			idx.Remap = j.Remap
-			idx.Status, idx.Transferred, idx.Error = j.Status, j.Progress, j.Error
-			idx.TaskID, idx.ReindexUncertain = j.TaskID, j.ReindexUncertain
-			idx.TargetUUID, idx.SourceWasClosed = j.TargetUUID, j.SourceWasClosed
-			idx.SourceWriteBlocked = j.SourceWriteBlocked
-			idx.TargetIndex, idx.SourceUUID = j.TargetIndex, j.SourceUUID
-			idx.FinalIndex, idx.ReplaceUUID, idx.ReplacePhase = j.FinalIndex, j.ReplaceUUID, j.ReplacePhase
-			idx.StageIndex, idx.StageUUID, idx.Local = j.StageIndex, j.StageUUID, j.Local
-			idx.VerifiedHash, idx.VerifiedCount = j.VerifiedHash, j.VerifiedCount
-			idx.RetainedTargets = append([]string(nil), j.RetainedTargets...)
-			idx.Logs = append([]string(nil), j.Logs...)
-			if j.Total > 0 || j.Status == "completed" || j.Status == "copied_live" {
+			idx.IndexCheckpoint = j.IndexCheckpoint.clone()
+			idx.Transferred = j.Progress
+			if j.Total > 0 || j.Status == StatusCompleted || j.Status == StatusCopiedLive {
 				idx.DocsTotal = j.Total
 			}
 			return
@@ -283,8 +338,8 @@ func storeJob(j migrateJob) {
 	}
 }
 
-func restoreState(saved MigrationState) {
-	stateMu.Lock()
-	defer stateMu.Unlock()
-	state = cloneState(saved)
+func (s *Server) restoreState(saved MigrationState) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.state = cloneState(saved)
 }

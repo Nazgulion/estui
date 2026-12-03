@@ -2,9 +2,15 @@ package elastic
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"estui/internal/config"
+	"estui/internal/logging"
 )
 
 func TestListIndicesSortingMetadata(t *testing.T) {
@@ -41,5 +47,41 @@ func TestListIndicesSortingMetadata(t *testing.T) {
 	}
 	if indices[2].CreatedAt == nil || indices[3].CreatedAt != nil || indices[4].CreatedAt != nil {
 		t.Fatal("missing creation dates not preserved")
+	}
+}
+
+func TestIndexStatusReadsOneIndex(t *testing.T) {
+	var paths []string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		w.Header().Set("Content-Type", "application/json")
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/":
+			_, _ = io.WriteString(w, `{"version":{"number":"8.17.0"}}`)
+		case "/_cat/indices/logs":
+			_, _ = io.WriteString(w, `[{"index":"logs","status":"close"}]`)
+		default:
+			w.WriteHeader(404)
+			_, _ = io.WriteString(w, `{"error":{"type":"index_not_found_exception"},"status":404}`)
+		}
+	}))
+	defer backend.Close()
+	log := logging.New(filepath.Join(t.TempDir(), "test.log"), logging.ERROR)
+	defer log.Close()
+	client, err := NewClient(config.ESConnection{Hosts: []string{backend.URL}}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, err := client.IndexStatus(context.Background(), "logs"); err != nil || status != "close" {
+		t.Fatalf("%q %v", status, err)
+	}
+	if _, err := client.IndexStatus(context.Background(), "missing"); err == nil || !strings.Contains(err.Error(), "index missing not found") {
+		t.Fatalf("missing index: %v", err)
+	}
+	for _, p := range paths {
+		if p == "/_cat/indices" {
+			t.Fatal("listed every index to read one status")
+		}
 	}
 }

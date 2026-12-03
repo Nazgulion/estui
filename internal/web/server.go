@@ -56,42 +56,24 @@ type migrateRequest struct {
 	Description     string                  `json:"description,omitempty"`
 	Query           string                  `json:"query,omitempty"`
 	Direction       string                  `json:"direction,omitempty"`
-	ForceScroll     bool                    `json:"force_scroll,omitempty"`
 }
 
+// migrateJob is a running copy of one index. Its IndexCheckpoint is persisted
+// after every state transition; the remaining fields are runtime-only.
 type migrateJob struct {
-	AllowLiveSource bool       `json:"allow_live_source,omitempty"`
-	CapturedHash    string     `json:"captured_hash,omitempty"`
-	CapturedCount   int64      `json:"captured_count,omitempty"`
-	Remap           RemapState `json:"remap,omitempty"`
-	FinalIndex      string     `json:"final_index,omitempty"`
-	ReplaceUUID     string     `json:"replace_uuid,omitempty"`
-	ReplacePhase    string     `json:"replace_phase,omitempty"`
-	StageIndex      string     `json:"stage_index,omitempty"`
-	StageUUID       string     `json:"stage_uuid,omitempty"`
-	Local           bool       `json:"local,omitempty"`
+	IndexCheckpoint
+	SourceIndex string `json:"source_index"`
+	Progress    int64  `json:"progress"`
+	Total       int64  `json:"total"`
 
-	SourceUUID         string   `json:"source_uuid,omitempty"`
-	VerifiedHash       string   `json:"verified_hash,omitempty"`
-	VerifiedCount      int64    `json:"verified_count"`
-	RetainedTargets    []string `json:"retained_targets,omitempty"`
-	TargetUUID         string   `json:"target_uuid,omitempty"`
-	SourceWasClosed    *bool    `json:"source_was_closed,omitempty"`
-	SourceWriteBlocked *bool    `json:"source_write_blocked,omitempty"`
-	Resume             bool     `json:"-"`
-	TaskID             string   `json:"task_id,omitempty"`
-	ReindexUncertain   bool     `json:"reindex_uncertain,omitempty"`
-	SourceIndex        string   `json:"source_index"`
-	TargetIndex        string   `json:"target_index"`
-	Status             string   `json:"status"`
-	Progress           int64    `json:"progress"`
-	Total              int64    `json:"total"`
-	Error              string   `json:"error,omitempty"`
-	Logs               []string `json:"logs,omitempty"`
-	Overwrite          bool     `json:"-"`
-	Query              string   `json:"-"`
-	Direction          string   `json:"-"`
-	ForceScroll        bool     `json:"-"`
+	Resume bool `json:"-"` // continue from the checkpoint rather than start fresh
+	// Overwrite permits allocating a separate copy when the destination name
+	// is taken. It never authorizes replacing an index.
+	Overwrite bool   `json:"-"`
+	Query     string `json:"-"`
+	Direction string `json:"-"`
+	// clusters is the connection pair captured when the run started.
+	clusters clusterPair
 }
 
 type bulkRequest struct {
@@ -105,36 +87,45 @@ type actionResult struct {
 	Error string `json:"error,omitempty"`
 }
 
-var (
+// Lock order: operationMu, then migrateMu, then stateMu. connectionMu is only
+// held briefly, inside clients and setConnection, never while taking another.
+type Server struct {
+	// operationMu serializes every state-changing (POST) request; see
+	// connectionRequests. Planning, Continue and Abandon rely on it, rather
+	// than on migrateMu, to keep a second migration from starting meanwhile.
+	operationMu sync.Mutex
+
+	// connectionMu guards conn.
+	connectionMu sync.RWMutex
+	conn         clusterPair
+
+	// migrateMu guards the running jobs and every field of each *migrateJob.
+	migrateMu     sync.Mutex
 	migrateJobs   []migrateJob
 	migrateActive bool
-	migrateMu     sync.Mutex
-)
+	migrateCancel context.CancelFunc
+	// migratePreparing is set while a start or Continue is validating against
+	// the clusters. That work runs without migrateMu, so status stays readable.
+	migratePreparing bool
 
-type Server struct {
-	operationMu  sync.Mutex
-	connectionMu sync.RWMutex
-	Source       *elastic.Client
-	Target       *elastic.Client
-	SourceURL    string
-	TargetURL    string
-	SourceCfg    config.ESConnection
-	TargetCfg    config.ESConnection
-	ConfigPath   string
-	StatePath    string
-	Log          *logging.Logger
-	Port         int
+	// stateMu guards state, the in-memory copy of the checkpoint file.
+	stateMu sync.Mutex
+	state   MigrationState
+
+	// known are all configured clusters. Reconnecting to one of their hosts
+	// reuses its credentials and TLS settings. Set before serving; read-only.
+	known      []config.ESConnection
+	ConfigPath string
+	StatePath  string
+	Log        *logging.Logger
+	Port       int
 }
 
-func New(source, target *elastic.Client, sourceURL, targetURL string, sourceCfg, targetCfg config.ESConnection, configPath string, log *logging.Logger, port int) *Server {
+func New(source, target *elastic.Client, sourceCfg, targetCfg config.ESConnection, configPath string, log *logging.Logger, port int) *Server {
 	configPath, _ = filepath.Abs(configPath)
 	return &Server{
-		Source:     source,
-		Target:     target,
-		SourceURL:  sourceURL,
-		TargetURL:  targetURL,
-		SourceCfg:  sourceCfg,
-		TargetCfg:  targetCfg,
+		conn:       clusterPair{source: source, target: target, sourceCfg: sourceCfg, targetCfg: targetCfg},
+		known:      []config.ESConnection{sourceCfg, targetCfg},
 		ConfigPath: configPath,
 		StatePath:  filepath.Join(filepath.Dir(configPath), "migration_state.json"),
 		Log:        log,
@@ -142,22 +133,45 @@ func New(source, target *elastic.Client, sourceURL, targetURL string, sourceCfg,
 	}
 }
 
+// AddConnections registers further configured clusters whose credentials are
+// reused when the UI reconnects to their host. Call it before Run.
+func (s *Server) AddConnections(conns ...config.ESConnection) {
+	s.known = append(s.known, conns...)
+}
+
+// connectionFor returns the configured connection for host, including its
+// credentials, or an anonymous connection when the host is not configured.
+func (s *Server) connectionFor(host string) config.ESConnection {
+	want := normalizeHost(host)
+	current := s.clients()
+	for _, c := range append([]config.ESConnection{current.sourceCfg, current.targetCfg}, s.known...) {
+		if len(c.Hosts) == 1 && normalizeHost(c.Hosts[0]) == want {
+			return c
+		}
+	}
+	return config.ESConnection{Name: strings.TrimSpace(host), Hosts: []string{strings.TrimSpace(host)}}
+}
+
+func normalizeHost(host string) string {
+	return strings.TrimRight(strings.ToLower(strings.TrimSpace(host)), "/")
+}
+
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/api/indices/source", s.handleSourceIndices)
-	mux.HandleFunc("/api/indices/target", s.handleTargetIndices)
-	mux.HandleFunc("/api/indices/detail/source/", s.handleSourceDetail)
-	mux.HandleFunc("/api/indices/detail/target/", s.handleTargetDetail)
-	mux.HandleFunc("/api/indices/delete", s.handleIndexDelete)
-	mux.HandleFunc("/api/indices/open", s.handleIndexOpen)
-	mux.HandleFunc("/api/indices/close", s.handleIndexClose)
+	mux.HandleFunc("/api/indices/source", s.handleIndices("source"))
+	mux.HandleFunc("/api/indices/target", s.handleIndices("target"))
+	mux.HandleFunc("/api/indices/detail/source/", s.handleIndexDetail("source"))
+	mux.HandleFunc("/api/indices/detail/target/", s.handleIndexDetail("target"))
+	mux.HandleFunc("/api/indices/delete", s.indexAction("delete", (*elastic.Client).DeleteIndex))
+	mux.HandleFunc("/api/indices/open", s.indexAction("open", (*elastic.Client).OpenIndex))
+	mux.HandleFunc("/api/indices/close", s.indexAction("close", (*elastic.Client).CloseIndex))
 	mux.HandleFunc("/api/clusters", s.handleClusters)
-	mux.HandleFunc("/api/connect", s.handleConnect)
 	mux.HandleFunc("/api/disk", s.handleDisk)
 	mux.HandleFunc("/api/migrate", s.handleMigrate)
 	mux.HandleFunc("/api/migrate/status", s.handleMigrateStatus)
 	mux.HandleFunc("/api/migrate/continue", s.handleMigrateContinue)
+	mux.HandleFunc("/api/migrate/stop", s.handleMigrateStop)
 	mux.HandleFunc("/api/migrate/abandon", s.handleMigrateAbandon)
 	mux.HandleFunc("/api/migrate/state", s.handleMigrateState)
 	mux.HandleFunc("/api/preview-query", s.handlePreviewQuery)
@@ -165,10 +179,37 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("/api/test-dest", s.handleTestDest)
 	mux.HandleFunc("/api/check-compat", s.handleCheckCompat)
 
-	staticFS, _ := fs.Sub(staticFiles, "static")
-	mux.Handle("/", http.FileServer(http.FS(staticFS)))
+	mux.Handle("/", staticHandler())
 
 	return localRequests(s.Port, s.connectionRequests(mux))
+}
+
+// contentSecurityPolicy allows only this origin's scripts, styles and API. The
+// UI build has no inline scripts or styles, so nothing else is needed.
+const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+	"connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+// staticHandler serves the embedded UI build (web/, built into static/).
+// Hashed assets never change and are cached permanently; index.html is always
+// revalidated so a new binary's UI loads immediately.
+func staticHandler() http.Handler {
+	staticFS, err := fs.Sub(staticFiles, "static")
+	if err != nil {
+		panic(err)
+	}
+	files := http.FileServer(http.FS(staticFS))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", contentSecurityPolicy)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			h.Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			h.Set("Cache-Control", "no-cache")
+		}
+		files.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) listenAddress() string { return fmt.Sprintf("127.0.0.1:%d", s.Port) }
@@ -179,7 +220,7 @@ func (s *Server) Start() error {
 		return err
 	}
 	defer release()
-	if err := LoadState(s.StatePath); err != nil {
+	if err := s.LoadState(); err != nil {
 		return fmt.Errorf("load migration state: %w", err)
 	}
 	if err := s.recoverPreview(); err != nil {
@@ -190,58 +231,41 @@ func (s *Server) Start() error {
 	return server.ListenAndServe()
 }
 
-func (s *Server) handleSourceIndices(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	indices, err := s.Source.ListIndices(ctx)
-	if err != nil {
-		httpJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+// handleIndices lists the indices of one side ("source" or "target").
+func (s *Server) handleIndices(side string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		client, _ := s.clients().side(side)
+		indices, err := client.ListIndices(ctx)
+		if err != nil {
+			httpJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		httpJSON(w, http.StatusOK, toIndexJSON(indices))
 	}
-	httpJSON(w, 200, toIndexJSON(indices))
 }
 
-func (s *Server) handleTargetIndices(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	indices, err := s.Target.ListIndices(ctx)
-	if err != nil {
-		httpJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+// handleIndexDetail returns one index's settings, mappings and aliases from
+// one side; the index name follows the route prefix.
+func (s *Server) handleIndexDetail(side string) http.HandlerFunc {
+	prefix := "/api/indices/detail/" + side + "/"
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, prefix)
+		if name == "" {
+			httpJSON(w, http.StatusBadRequest, map[string]string{"error": "missing index name"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		client, _ := s.clients().side(side)
+		detail, err := client.GetIndexDetail(ctx, name)
+		if err != nil {
+			httpJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		httpJSON(w, http.StatusOK, detailJSON{Settings: detail.Settings, Mappings: detail.Mappings, Aliases: detail.Aliases})
 	}
-	httpJSON(w, 200, toIndexJSON(indices))
-}
-
-func (s *Server) handleSourceDetail(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimPrefix(r.URL.Path, "/api/indices/detail/source/")
-	if name == "" {
-		httpJSON(w, 400, map[string]string{"error": "missing index name"})
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	detail, err := s.Source.GetIndexDetail(ctx, name)
-	if err != nil {
-		httpJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	httpJSON(w, 200, detailJSON{Settings: detail.Settings, Mappings: detail.Mappings, Aliases: detail.Aliases})
-}
-
-func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimPrefix(r.URL.Path, "/api/indices/detail/target/")
-	if name == "" {
-		httpJSON(w, 400, map[string]string{"error": "missing index name"})
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	detail, err := s.Target.GetIndexDetail(ctx, name)
-	if err != nil {
-		httpJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	httpJSON(w, 200, detailJSON{Settings: detail.Settings, Mappings: detail.Mappings, Aliases: detail.Aliases})
 }
 
 func (s *Server) handleClusters(w http.ResponseWriter, r *http.Request) {
@@ -249,12 +273,13 @@ func (s *Server) handleClusters(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	// Report each connection independently; an offline destination must not hide
 	// a healthy source or prevent source-only index administration.
+	conn := s.clients()
 	var source, target *elastic.ClusterInfo
 	var sourceErr, targetErr error
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); source, sourceErr = s.Source.GetClusterInfo(ctx, s.SourceCfg.Hosts[0]) }()
-	go func() { defer wg.Done(); target, targetErr = s.Target.GetClusterInfo(ctx, s.TargetCfg.Hosts[0]) }()
+	go func() { defer wg.Done(); source, sourceErr = conn.source.GetClusterInfo(ctx) }()
+	go func() { defer wg.Done(); target, targetErr = conn.target.GetClusterInfo(ctx) }()
 	wg.Wait()
 	errs := map[string]string{}
 	if sourceErr != nil {
@@ -263,73 +288,29 @@ func (s *Server) handleClusters(w http.ResponseWriter, r *http.Request) {
 	if targetErr != nil {
 		errs["target"] = targetErr.Error()
 	}
-	httpJSON(w, 200, map[string]any{"source": source, "target": target, "errors": errs})
-}
-
-func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
-		httpJSON(w, 405, map[string]string{"error": "POST required"})
-		return
+	// Configured addresses are reported even when a cluster is unreachable, so
+	// the UI can offer them for reconnecting.
+	hosts := map[string]string{}
+	if len(conn.sourceCfg.Hosts) > 0 {
+		hosts["source"] = conn.sourceCfg.Hosts[0]
 	}
-	var req struct {
-		Source string `json:"source"`
-		Target string `json:"target"`
+	if len(conn.targetCfg.Hosts) > 0 {
+		hosts["target"] = conn.targetCfg.Hosts[0]
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		httpJSON(w, 400, map[string]string{"error": "invalid JSON"})
-		return
-	}
-
-	errs := map[string]string{}
-
-	if req.Source != "" && strings.TrimSpace(req.Source) != strings.TrimSpace(s.SourceCfg.Hosts[0]) {
-		cfg := config.ESConnection{Hosts: []string{req.Source}}
-		client, err := elastic.NewClient(cfg, s.Log)
-		if err != nil {
-			errs["source"] = err.Error()
-			s.Log.Error("web", "source reconnect failed: %v", err)
-		} else {
-			s.Source = client
-			s.SourceCfg = cfg
-			s.SourceURL = cfg.ReindexURL()
-			s.Log.Info("web", "reconnected to source: %s", req.Source)
-		}
-	}
-
-	if req.Target != "" && strings.TrimSpace(req.Target) != strings.TrimSpace(s.TargetCfg.Hosts[0]) {
-		cfg := config.ESConnection{Hosts: []string{req.Target}}
-		client, err := elastic.NewClient(cfg, s.Log)
-		if err != nil {
-			errs["target"] = err.Error()
-			s.Log.Error("web", "target reconnect failed: %v", err)
-		} else {
-			s.Target = client
-			s.TargetCfg = cfg
-			s.TargetURL = cfg.ReindexURL()
-			s.Log.Info("web", "reconnected to target: %s", req.Target)
-		}
-	}
-
-	resp := map[string]any{
-		"source": clusterInfo{Name: s.Source.Name(), Healthy: len(errs["source"]) == 0},
-		"target": clusterInfo{Name: s.Target.Name(), Healthy: len(errs["target"]) == 0},
-	}
-	if len(errs) > 0 {
-		resp["errors"] = errs
-	}
-	httpJSON(w, 200, resp)
+	httpJSON(w, 200, map[string]any{"source": source, "target": target, "errors": errs, "hosts": hosts})
 }
 
 func (s *Server) handleDisk(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	srcDisk, err := s.Source.GetDiskStats(ctx)
+	conn := s.clients()
+	srcDisk, err := conn.source.GetDiskStats(ctx)
 	if err != nil {
 		httpJSON(w, 500, map[string]string{"error": "source: " + err.Error()})
 		return
 	}
-	tgtDisk, err := s.Target.GetDiskStats(ctx)
+	tgtDisk, err := conn.target.GetDiskStats(ctx)
 	if err != nil {
 		httpJSON(w, 500, map[string]string{"error": "target: " + err.Error()})
 		return
@@ -337,115 +318,49 @@ func (s *Server) handleDisk(w http.ResponseWriter, r *http.Request) {
 	httpJSON(w, 200, map[string]any{"source": srcDisk, "target": tgtDisk})
 }
 
-func (s *Server) handleIndexDelete(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
-		httpJSON(w, 405, map[string]string{"error": "POST required"})
-		return
-	}
-	var req bulkRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		httpJSON(w, 400, map[string]string{"error": "invalid JSON"})
-		return
-	}
-	if err := validateIndexNames(req.Indices); err != nil {
-		httpJSON(w, 400, map[string]string{"error": err.Error()})
-		return
-	}
-	if req.SourceUUID != "" {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		info, err := s.Source.GetClusterInfo(ctx, s.SourceCfg.Hosts[0])
-		cancel()
-		if err != nil || info.ClusterUUID != req.SourceUUID {
-			httpJSON(w, 409, map[string]string{"error": "source connection changed; reload before applying this action"})
+// indexAction applies one operation to each named source index. The caller must
+// echo the source cluster UUID it displayed, so a reconnect between rendering
+// and confirming can never redirect a destructive action to another cluster.
+func (s *Server) indexAction(name string, op func(*elastic.Client, context.Context, string) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			httpJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 			return
 		}
-	}
-	results := make([]actionResult, len(req.Indices))
-	for i, name := range req.Indices {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		err := s.Source.DeleteIndex(ctx, name)
-		cancel()
-		if err != nil {
-			results[i] = actionResult{Index: name, OK: false, Error: err.Error()}
-		} else {
-			results[i] = actionResult{Index: name, OK: true}
-		}
-	}
-	httpJSON(w, 200, map[string]any{"results": results})
-}
-
-func (s *Server) handleIndexOpen(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
-		httpJSON(w, 405, map[string]string{"error": "POST required"})
-		return
-	}
-	var req bulkRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		httpJSON(w, 400, map[string]string{"error": "invalid JSON"})
-		return
-	}
-	if err := validateIndexNames(req.Indices); err != nil {
-		httpJSON(w, 400, map[string]string{"error": err.Error()})
-		return
-	}
-	if req.SourceUUID != "" {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		info, err := s.Source.GetClusterInfo(ctx, s.SourceCfg.Hosts[0])
-		cancel()
-		if err != nil || info.ClusterUUID != req.SourceUUID {
-			httpJSON(w, 409, map[string]string{"error": "source connection changed; reload before applying this action"})
+		var req bulkRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+			httpJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 			return
 		}
-	}
-	results := make([]actionResult, len(req.Indices))
-	for i, name := range req.Indices {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		err := s.Source.OpenIndex(ctx, name)
-		cancel()
-		if err != nil {
-			results[i] = actionResult{Index: name, OK: false, Error: err.Error()}
-		} else {
-			results[i] = actionResult{Index: name, OK: true}
-		}
-	}
-	httpJSON(w, 200, map[string]any{"results": results})
-}
-
-func (s *Server) handleIndexClose(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
-		httpJSON(w, 405, map[string]string{"error": "POST required"})
-		return
-	}
-	var req bulkRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		httpJSON(w, 400, map[string]string{"error": "invalid JSON"})
-		return
-	}
-	if err := validateIndexNames(req.Indices); err != nil {
-		httpJSON(w, 400, map[string]string{"error": err.Error()})
-		return
-	}
-	if req.SourceUUID != "" {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		info, err := s.Source.GetClusterInfo(ctx, s.SourceCfg.Hosts[0])
-		cancel()
-		if err != nil || info.ClusterUUID != req.SourceUUID {
-			httpJSON(w, 409, map[string]string{"error": "source connection changed; reload before applying this action"})
+		if err := validateIndexNames(req.Indices); err != nil {
+			httpJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-	}
-	results := make([]actionResult, len(req.Indices))
-	for i, name := range req.Indices {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		err := s.Source.CloseIndex(ctx, name)
-		cancel()
-		if err != nil {
-			results[i] = actionResult{Index: name, OK: false, Error: err.Error()}
-		} else {
-			results[i] = actionResult{Index: name, OK: true}
+		if req.SourceUUID == "" {
+			httpJSON(w, http.StatusBadRequest, map[string]string{"error": "source_uuid is required; reload before applying this action"})
+			return
 		}
+		source := s.clients().source
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		info, err := source.ClusterIdentity(ctx)
+		cancel()
+		if err != nil || info.ClusterUUID != req.SourceUUID {
+			httpJSON(w, http.StatusConflict, map[string]string{"error": "source connection changed; reload before applying this action"})
+			return
+		}
+		results := make([]actionResult, len(req.Indices))
+		for i, index := range req.Indices {
+			ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+			err := op(source, ctx, index)
+			cancel()
+			results[i] = actionResult{Index: index, OK: err == nil}
+			if err != nil {
+				results[i].Error = err.Error()
+				s.Log.Warn("web", "%s %s failed: %v", name, index, err)
+			}
+		}
+		httpJSON(w, http.StatusOK, map[string]any{"results": results})
 	}
-	httpJSON(w, 200, map[string]any{"results": results})
 }
 
 func toIndexJSON(indices []elastic.IndexInfo) []indexJSON {

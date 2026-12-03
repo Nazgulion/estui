@@ -47,29 +47,20 @@ func (s *Server) connectionRequests(next http.Handler) http.Handler {
 				return
 			}
 			if strings.HasPrefix(r.URL.Path, "/api/indices/") || r.URL.Path == "/api/preview-query" {
-				migrateMu.Lock()
-				busy := migrateActive || GetState().Active != nil
-				migrateMu.Unlock()
-				if busy {
+				if busy := s.migrationBusy(); busy.active || busy.saved {
 					httpJSON(w, 409, map[string]string{"error": "index actions and previews are blocked until the migration is resolved"})
 					return
 				}
 			}
 		}
-		switch r.URL.Path {
-		case "/api/connect", "/api/test-source", "/api/test-dest":
-			s.connectionMu.Lock()
-			defer s.connectionMu.Unlock()
-			migrateMu.Lock()
-			active := migrateActive
-			migrateMu.Unlock()
-			if active {
+		// Handlers read connections through s.clients(), so they need no lock
+		// here. A migration can only start from a POST, and operationMu is held,
+		// so it cannot start between this check and the reconnect.
+		if r.URL.Path == "/api/test-source" || r.URL.Path == "/api/test-dest" {
+			if s.migrationBusy().active {
 				httpJSON(w, http.StatusConflict, map[string]string{"error": "cannot change connections during migration"})
 				return
 			}
-		default:
-			s.connectionMu.RLock()
-			defer s.connectionMu.RUnlock()
 		}
 		next.ServeHTTP(w, r)
 	})

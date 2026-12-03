@@ -40,7 +40,7 @@ func TestReplacementAuthorization(t *testing.T) {
 			case "writable destination":
 				b.writable = true
 			case "same cluster":
-				s.Target, s.TargetCfg, s.TargetURL = s.Source, s.SourceCfg, s.SourceURL
+				s.conn.target, s.conn.targetCfg = s.conn.source, s.conn.sourceCfg
 				req["target_uuid"] = "source"
 			}
 			raw, _ := json.Marshal(req)
@@ -146,7 +146,7 @@ func TestReplacementUncertainRequestsNeverReplay(t *testing.T) {
 				t.Fatal(w.Body.String())
 			}
 			st := waitMigration(t, s)
-			if st.Active == nil || st.Active.Indices[0].ReplacePhase != phase {
+			if st.Active == nil || string(st.Active.Indices[0].ReplacePhase) != phase {
 				t.Fatalf("%+v", st)
 			}
 			idx := st.Active.Indices[0]
@@ -154,7 +154,7 @@ func TestReplacementUncertainRequestsNeverReplay(t *testing.T) {
 				t.Fatal("verified copy lost")
 			}
 			// Reload the durable checkpoint as a newly started application would.
-			if err := LoadState(s.StatePath); err != nil {
+			if err := s.LoadState(); err != nil {
 				t.Fatal(err)
 			}
 			for _, path := range []string{"/api/migrate/continue", "/api/migrate/abandon"} {
@@ -184,8 +184,8 @@ func TestReplacementResumeAfterConfirmedDelete(t *testing.T) {
 	st := waitMigration(t, s)
 	// Simulate the durable state between an acknowledged delete and clone submission.
 	st.Active.Indices[0].ReplacePhase = "deleted"
-	restoreState(st)
-	if err := SaveState(s.StatePath); err != nil {
+	s.restoreState(st)
+	if err := s.SaveState(); err != nil {
 		t.Fatal(err)
 	}
 	b.failClone = false
@@ -215,8 +215,8 @@ func TestReplacementFinalizingRecoveryDoesNotDeleteAgain(t *testing.T) {
 			idx.ReplacePhase = "finalizing"
 			st.Active = &ActiveMigration{Source: h.Source, Dest: h.Dest, Direction: h.Direction, Indices: []IndexState{idx}}
 			st.History = nil
-			restoreState(st)
-			if err := SaveState(s.StatePath); err != nil {
+			s.restoreState(st)
+			if err := s.SaveState(); err != nil {
 				t.Fatal(err)
 			}
 			if changed {
@@ -240,9 +240,8 @@ func TestReplacementFinalizingRecoveryDoesNotDeleteAgain(t *testing.T) {
 }
 func TestReplacementReverseDirection(t *testing.T) {
 	s, a, b := replacementServer(t)
-	s.Source, s.Target = s.Target, s.Source
-	s.SourceCfg, s.TargetCfg = s.TargetCfg, s.SourceCfg
-	s.SourceURL, s.TargetURL = s.TargetURL, s.SourceURL
+	s.conn.source, s.conn.target = s.conn.target, s.conn.source
+	s.conn.sourceCfg, s.conn.targetCfg = s.conn.targetCfg, s.conn.sourceCfg
 	req := `{"indices":["test"],"direction":"target->source","collision_action":"overwrite","source_uuid":"dest","target_uuid":"source","overwrite_uuids":{"test":"original"}}`
 	if w := call(s, "/api/migrate", req); w.Code != 200 {
 		t.Fatal(w.Body.String())

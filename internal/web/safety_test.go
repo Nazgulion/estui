@@ -24,11 +24,11 @@ func TestMigrationVersionAdmissionAndContinue(t *testing.T) {
 				t.Fatalf("migration failed: %+v", st)
 			}
 			h := st.History[0]
-			SetActiveMigration(&ActiveMigration{Source: h.Source, Dest: h.Dest, Indices: h.Indices})
+			s.SetActiveMigration(&ActiveMigration{Source: h.Source, Dest: h.Dest, Indices: h.Indices})
 			if w := call(s, "/api/migrate/continue", `{}`); w.Code != 200 {
 				t.Fatal(w.Code, w.Body.String())
 			}
-			if GetState().Active != nil {
+			if s.GetState().Active != nil {
 				t.Fatal("completed copy was not revalidated")
 			}
 		})
@@ -45,7 +45,7 @@ func TestUnsupportedVersionsRejectedBeforeMutations(t *testing.T) {
 					t.Fatal(w.Code, w.Body.String())
 				}
 			}
-			SetActiveMigration(&ActiveMigration{Source: ConnectionState{ClusterUUID: "source"}, Dest: ConnectionState{ClusterUUID: "dest"}, Indices: []IndexState{{Name: "test", Status: "queued"}}})
+			s.SetActiveMigration(&ActiveMigration{Source: ConnectionState{ClusterUUID: "source"}, Dest: ConnectionState{ClusterUUID: "dest"}, Indices: []IndexState{{IndexCheckpoint: IndexCheckpoint{Status: "queued"}, Name: "test"}}})
 			if w := call(s, "/api/migrate/continue", `{}`); w.Code != 409 {
 				t.Fatal(w.Code, w.Body.String())
 			}
@@ -103,22 +103,22 @@ func TestCollisionRequiresChoice(t *testing.T) {
 func TestAbandonRejectsOutstandingTask(t *testing.T) {
 	for _, uncertain := range []bool{false, true} {
 		s, _, _ := testServer(t)
-		idx := IndexState{Name: "test", Status: "failed", ReindexUncertain: uncertain}
+		idx := IndexState{IndexCheckpoint: IndexCheckpoint{Status: "failed", ReindexUncertain: uncertain}, Name: "test"}
 		if !uncertain {
 			idx.TaskID = "task:1"
 		}
-		SetActiveMigration(&ActiveMigration{Indices: []IndexState{idx}})
+		s.SetActiveMigration(&ActiveMigration{Indices: []IndexState{idx}})
 		if w := call(s, "/api/migrate/abandon", `{}`); w.Code != 409 {
 			t.Fatalf("%d %s", w.Code, w.Body.String())
 		}
-		if GetState().Active == nil {
+		if s.GetState().Active == nil {
 			t.Fatal("lost protection")
 		}
 	}
 }
 func TestAdministrativeActionsBlockedByCheckpoint(t *testing.T) {
 	s, a, _ := testServer(t)
-	SetActiveMigration(&ActiveMigration{Indices: []IndexState{{Name: "test", Status: "failed"}}})
+	s.SetActiveMigration(&ActiveMigration{Indices: []IndexState{{IndexCheckpoint: IndexCheckpoint{Status: "failed"}, Name: "test"}}})
 	for _, p := range []string{"/api/indices/delete", "/api/indices/open", "/api/indices/close", "/api/preview-query"} {
 		if w := call(s, p, `{"indices":["test"],"index":"test","host":"source"}`); w.Code != 409 {
 			t.Fatalf("%s: %d", p, w.Code)
@@ -130,7 +130,7 @@ func TestAdministrativeActionsBlockedByCheckpoint(t *testing.T) {
 }
 func TestReconnectDoesNotForwardCredentials(t *testing.T) {
 	s, _, _ := testServer(t)
-	s.SourceCfg.APIKey = "test-secret"
+	s.conn.sourceCfg.APIKey = "test-secret"
 	var auth string
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth = r.Header.Get("Authorization")
@@ -138,8 +138,8 @@ func TestReconnectDoesNotForwardCredentials(t *testing.T) {
 		_, _ = w.Write([]byte(`{"version":{"number":"8.17.0"}}`))
 	}))
 	defer other.Close()
-	raw, _ := json.Marshal(map[string]string{"source": other.URL})
-	if w := call(s, "/api/connect", string(raw)); w.Code != 200 {
+	raw, _ := json.Marshal(map[string]string{"host": other.URL})
+	if w := call(s, "/api/test-source", string(raw)); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
 	if auth != "" {
@@ -181,14 +181,13 @@ func TestContinueRevalidatesCompletedCopy(t *testing.T) {
 	st := waitMigration(t, s)
 	completed := st.History[0].Indices[0]
 	b.indexDocs[completed.TargetIndex]["tenant/original"] = `{"tampered":true}`
-	SetActiveMigration(&ActiveMigration{Source: ConnectionState{ClusterUUID: "source"}, Dest: ConnectionState{ClusterUUID: "dest"}, Indices: []IndexState{completed, {Name: "next", Status: "queued"}}})
+	s.SetActiveMigration(&ActiveMigration{Source: ConnectionState{ClusterUUID: "source"}, Dest: ConnectionState{ClusterUUID: "dest"}, Indices: []IndexState{completed, {IndexCheckpoint: IndexCheckpoint{Status: "queued"}, Name: "next"}}})
 	if w := call(s, "/api/migrate/continue", `{}`); w.Code != 409 || !strings.Contains(w.Body.String(), "verification failed") {
 		t.Fatal(w.Code, w.Body.String())
 	}
 }
-func TestNativeRemoteOverrideNeverUsedForNewTransfer(t *testing.T) {
+func TestNewTransferNeverUsesNativeReindex(t *testing.T) {
 	s, _, b := testServer(t)
-	s.SourceURL = "http://unverified.invalid:9200"
 	if w := call(s, "/api/migrate", `{"indices":["test"]}`); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
@@ -204,7 +203,7 @@ func TestNativeRemoteOverrideNeverUsedForNewTransfer(t *testing.T) {
 }
 func TestStatePathBoundToConfigDirectory(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.yaml")
-	s := New(nil, nil, "", "", config.ESConnection{}, config.ESConnection{}, p, nil, 8080)
+	s := New(nil, nil, config.ESConnection{}, config.ESConnection{}, p, nil, 8080)
 	if s.StatePath != filepath.Join(filepath.Dir(p), "migration_state.json") {
 		t.Fatal(s.StatePath)
 	}
@@ -232,11 +231,11 @@ func TestVerificationUsesNumericPrecisionAndRouting(t *testing.T) {
 	s, a, b := testServer(t)
 	a.indexDocs = map[string]map[string]string{"test": {"tenant/original": `{"n":9007199254740993}`}}
 	b.indexDocs = map[string]map[string]string{"test": {"tenant/original": `{"n":9007199254740992}`}}
-	first, err := s.Source.Fingerprint(context.Background(), "test", "")
+	first, err := s.conn.source.Fingerprint(context.Background(), "test", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.Target.Fingerprint(context.Background(), "test", "")
+	second, err := s.conn.target.Fingerprint(context.Background(), "test", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +243,7 @@ func TestVerificationUsesNumericPrecisionAndRouting(t *testing.T) {
 		t.Fatal("integer precision lost")
 	}
 	b.indexDocs["test"] = map[string]string{"other/original": `{"n":9007199254740993}`}
-	third, err := s.Target.Fingerprint(context.Background(), "test", "")
+	third, err := s.conn.target.Fingerprint(context.Background(), "test", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,17 +260,17 @@ func TestRestartRestoresInterruptedPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = restore // Simulate process death before the deferred restoration executes.
-	if err := s.Source.OpenIndex(context.Background(), "test"); err != nil {
+	if err := s.conn.source.OpenIndex(context.Background(), "test"); err != nil {
 		t.Fatal(err)
 	}
-	restoreState(MigrationState{})
-	if err := LoadState(s.StatePath); err != nil {
+	s.restoreState(MigrationState{})
+	if err := s.LoadState(); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.recoverPreview(); err != nil {
 		t.Fatal(err)
 	}
-	if a.indices["test"] || GetState().Preview != nil {
+	if a.indices["test"] || s.GetState().Preview != nil {
 		t.Fatal("interrupted preview was not restored")
 	}
 }
@@ -287,7 +286,7 @@ func TestPreviewRecoveryRejectsReplacedIndex(t *testing.T) {
 	if err := s.recoverPreview(); err == nil {
 		t.Fatal("replaced index accepted")
 	}
-	if !a.indices["test"] || GetState().Preview == nil {
+	if !a.indices["test"] || s.GetState().Preview == nil {
 		t.Fatal("replacement was closed or checkpoint erased")
 	}
 }

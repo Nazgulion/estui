@@ -15,7 +15,7 @@ func validateLiveJob(j *migrateJob) error {
 	if j.FinalIndex != "" || j.ReplacePhase != "" || j.ReplaceUUID != "" || j.StageIndex != "" || j.TaskID != "" || j.ReindexUncertain {
 		return fmt.Errorf("live copy cannot overwrite a destination or resume a replacement/native task; use a separate new copy")
 	}
-	if j.Remap.enabled() && (j.Remap.Options.OriginalAction != "keep" || j.Remap.SourceDeleted || j.Remap.BackupIndex != "" || (j.Remap.Phase != "copying" && j.Remap.Phase != "complete")) {
+	if j.Remap.enabled() && (j.Remap.Options.OriginalAction != "keep" || j.Remap.SourceDeleted || j.Remap.BackupIndex != "" || (j.Remap.Phase != RemapCopying && j.Remap.Phase != RemapComplete)) {
 		return fmt.Errorf("live copy requires keeping the original; source backup/removal is not permitted")
 	}
 	if j.SourceIndex == j.TargetIndex && j.Local {
@@ -25,11 +25,7 @@ func validateLiveJob(j *migrateJob) error {
 }
 
 func liveCheckpointJob(idx IndexState) *migrateJob {
-	return &migrateJob{AllowLiveSource: idx.AllowLiveSource, SourceIndex: idx.Name, SourceUUID: idx.SourceUUID,
-		TargetIndex: idx.TargetIndex, TargetUUID: idx.TargetUUID, Local: idx.Local, SourceWriteBlocked: idx.SourceWriteBlocked,
-		FinalIndex: idx.FinalIndex, ReplacePhase: idx.ReplacePhase, ReplaceUUID: idx.ReplaceUUID, StageIndex: idx.StageIndex,
-		TaskID: idx.TaskID, ReindexUncertain: idx.ReindexUncertain, Remap: idx.Remap,
-		CapturedHash: idx.CapturedHash, CapturedCount: idx.CapturedCount}
+	return &migrateJob{IndexCheckpoint: idx.IndexCheckpoint.clone(), SourceIndex: idx.Name}
 }
 
 func verifyLiveSourceIdentity(ctx context.Context, src *elastic.Client, j *migrateJob) error {
@@ -89,7 +85,7 @@ func (s *Server) finishLiveCopy(ctx context.Context, src, dst *elastic.Client, j
 	if err := dst.BlockWrites(ctx, j.TargetIndex); err != nil {
 		return err
 	}
-	jobLog(j, "verifying destination IDs, routing and contents against the documents captured during copying; source writes are not frozen")
+	s.jobLog(j, "verifying destination IDs, routing and contents against the documents captured during copying; source writes are not frozen")
 	fp, err := verifyCapturedDestination(ctx, dst, j)
 	if err != nil {
 		return err
@@ -97,29 +93,29 @@ func (s *Server) finishLiveCopy(ctx context.Context, src, dst *elastic.Client, j
 	if err := verifyLiveSourceIdentity(ctx, src, j); err != nil {
 		return err
 	}
-	migrateMu.Lock()
-	j.VerifiedHash, j.VerifiedCount = fp.Hash, fp.Count
-	j.Progress, j.Total, j.Status = fp.Count, fp.Count, "copied_live"
-	if j.Remap.enabled() {
-		j.Remap.Phase = "complete"
+	if err := s.setStatus(j, StatusCopiedLive); err != nil {
+		return err
 	}
-	migrateMu.Unlock()
-	jobLog(j, "%s", liveCopyNotice)
+	s.migrateMu.Lock()
+	j.VerifiedHash, j.VerifiedCount = fp.Hash, fp.Count
+	j.Progress, j.Total = fp.Count, fp.Count
+	if j.Remap.enabled() {
+		j.Remap.Phase = RemapComplete // live copies always keep the original
+	}
+	s.migrateMu.Unlock()
+	s.jobLog(j, "%s", liveCopyNotice)
 	return nil
 }
 
-func (s *Server) verifyFinishedLive(ctx context.Context, a *ActiveMigration, idx IndexState) (err error) {
-	if !idx.AllowLiveSource || idx.Status != "copied_live" || idx.VerifiedHash == "" || idx.VerifiedHash != idx.CapturedHash || idx.VerifiedCount != idx.CapturedCount {
+func (s *Server) verifyFinishedLive(ctx context.Context, clusters clusterPair, a *ActiveMigration, idx IndexState) (err error) {
+	if !idx.AllowLiveSource || idx.Status != StatusCopiedLive || idx.VerifiedHash == "" || idx.VerifiedHash != idx.CapturedHash || idx.VerifiedCount != idx.CapturedCount {
 		return fmt.Errorf("invalid live-copy verification checkpoint")
 	}
 	j := liveCheckpointJob(idx)
 	if err := validateLiveJob(j); err != nil {
 		return err
 	}
-	src, dst := s.Source, s.Target
-	if a.Direction == "target->source" {
-		src, dst = dst, src
-	}
+	src, dst := clusters.ordered(a.Direction)
 	// A previous process may have stopped after opening the source. Restore
 	// its checkpointed state even when completed-copy revalidation fails.
 	defer func() {
@@ -150,26 +146,31 @@ func (s *Server) verifyFinishedLive(ctx context.Context, a *ActiveMigration, idx
 			err = restoreDestinationWriteBlock(cleanup, dst, j.TargetIndex, j.TargetUUID, j.SourceWriteBlocked)
 		}
 	}()
-	// Install the block before opening a closed destination, then drain writes
-	// with the block API before verification begins.
-	status, err := previewIndexStatus(ctx, dst, j.TargetIndex)
-	if err != nil {
-		return err
-	}
-	if status == "close" {
-		if err := dst.SetWriteBlock(ctx, j.TargetIndex, true); err != nil {
-			return err
-		}
-		if err := dst.OpenIndex(ctx, j.TargetIndex); err != nil {
-			return err
-		}
-		if err := waitPreviewIndexOpen(ctx, dst, j.TargetIndex); err != nil {
-			return err
-		}
-	}
-	if err := dst.BlockWrites(ctx, j.TargetIndex); err != nil {
+	if err := openBlocked(ctx, dst, j.TargetIndex); err != nil {
 		return err
 	}
 	_, err = verifyCapturedDestination(ctx, dst, j)
 	return err
+}
+
+// openBlocked leaves index open and write-blocked. The block is installed
+// before a closed index is opened, then writes are drained with the block API,
+// so nothing can be written between opening and verification.
+func openBlocked(ctx context.Context, client *elastic.Client, index string) error {
+	status, err := client.IndexStatus(ctx, index)
+	if err != nil {
+		return err
+	}
+	if status == "close" {
+		if err := client.SetWriteBlock(ctx, index, true); err != nil {
+			return err
+		}
+		if err := client.OpenIndex(ctx, index); err != nil {
+			return err
+		}
+		if err := waitPreviewIndexOpen(ctx, client, index); err != nil {
+			return err
+		}
+	}
+	return client.BlockWrites(ctx, index)
 }

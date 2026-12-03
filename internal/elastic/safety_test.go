@@ -3,7 +3,6 @@ package elastic
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +15,7 @@ import (
 )
 
 func TestProductionClientDoesNotRetryAdvancingOperations(t *testing.T) {
-	for _, operation := range []string{"scroll", "reindex"} {
+	for _, operation := range []string{"scroll", "bulk"} {
 		t.Run(operation, func(t *testing.T) {
 			calls := 0
 			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -40,8 +39,8 @@ func TestProductionClientDoesNotRetryAdvancingOperations(t *testing.T) {
 					_, _ = io.WriteString(w, `{"error":"response lost after server processed request"}`)
 					return
 				}
-				if operation == "reindex" {
-					_, _ = io.WriteString(w, `{"task":"duplicate"}`)
+				if operation == "bulk" {
+					_, _ = io.WriteString(w, `{"errors":false,"items":[{"index":{"status":201}}]}`)
 				} else {
 					_, _ = io.WriteString(w, `{"_scroll_id":"cursor","hits":{"hits":[]}}`)
 				}
@@ -53,10 +52,10 @@ func TestProductionClientDoesNotRetryAdvancingOperations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if operation == "reindex" {
-				_, err = client.ReindexAsync(context.Background(), "http://unused.invalid:9200", "test", "copy", "")
-				if err == nil || errors.Is(err, ErrReindexRejected) {
-					t.Fatal("ambiguous start was not rejected as uncertain", err)
+			if operation == "bulk" {
+				_, err = client.BulkInsert(context.Background(), "copy", []Document{{ID: "1", Source: json.RawMessage(`{"v":1}`)}})
+				if err == nil {
+					t.Fatal("lost bulk response silently accepted")
 				}
 			} else {
 				docs, errs := client.ScrollAll(context.Background(), "test", 1, "")

@@ -31,10 +31,7 @@ func (s *Server) handlePreviewQuery(w http.ResponseWriter, r *http.Request) {
 		httpJSON(w, http.StatusBadRequest, map[string]string{"error": "index and a valid source/target host are required"})
 		return
 	}
-	client := s.Source
-	if req.Host == "target" {
-		client = s.Target
-	}
+	client, _ := s.clients().side(req.Host)
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	count, err := previewCount(ctx, client, req.Index, req.Query, func() (func() error, error) { return s.acquirePreview(req.Host, req.Index) })
@@ -62,8 +59,7 @@ func previewCount(ctx context.Context, client *elastic.Client, index, query stri
 			return client.CloseIndex(cleanup, index)
 		}
 		if len(acquire) > 0 {
-			restore, err = acquire[0]()
-			if err != nil {
+			if restore, err = acquire[0](); err != nil {
 				return 0, err
 			}
 		}
@@ -81,7 +77,12 @@ func previewCount(ctx context.Context, client *elastic.Client, index, query stri
 			return 0, err
 		}
 	}
+	return countMatches(ctx, client, index, query)
+}
 
+// countMatches counts the documents in index that match a Lucene query, and
+// fails rather than report a count from only some shards.
+func countMatches(ctx context.Context, client *elastic.Client, index, query string) (int64, error) {
 	q := map[string]any{"match_all": map[string]any{}}
 	if query != "" && query != "*" {
 		q = map[string]any{"query_string": map[string]any{"query": query}}
@@ -118,23 +119,14 @@ func previewCount(ctx context.Context, client *elastic.Client, index, query stri
 }
 
 func previewIndexStatus(ctx context.Context, client *elastic.Client, index string) (string, error) {
-	indices, err := client.ListIndices(ctx)
-	if err != nil {
-		return "", fmt.Errorf("check index status: %w", err)
-	}
-	for _, idx := range indices {
-		if idx.Name == index {
-			if idx.Status != "open" && idx.Status != "close" {
-				return "", fmt.Errorf("unknown status for index %s: %q", index, idx.Status)
-			}
-			return idx.Status, nil
-		}
-	}
-	return "", fmt.Errorf("index %s not found", index)
+	return client.IndexStatus(ctx, index)
 }
 
+// waitPreviewIndexOpen waits for an opened index to report open and for its
+// primary shards to be allocated, so the reads that follow cannot fail on
+// unassigned shards.
 func waitPreviewIndexOpen(ctx context.Context, client *elastic.Client, index string) error {
-	readyCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	readyCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -144,6 +136,9 @@ func waitPreviewIndexOpen(ctx context.Context, client *elastic.Client, index str
 			return err
 		}
 		if status == "open" {
+			if err := client.WaitIndexAllocated(readyCtx, index); err != nil {
+				return fmt.Errorf("wait for index %s shards: %w", index, err)
+			}
 			return nil
 		}
 		select {

@@ -89,29 +89,26 @@ func verifyCopy(ctx context.Context, src, dst *elastic.Client, source, target, s
 	return fingerprint, err
 }
 
-func (s *Server) verifyFinished(ctx context.Context, a *ActiveMigration, idx IndexState) (err error) {
-	if idx.AllowLiveSource || idx.Status == "copied_live" {
-		if idx.Status == "skipped" {
+func (s *Server) verifyFinished(ctx context.Context, clusters clusterPair, a *ActiveMigration, idx IndexState) (err error) {
+	if idx.AllowLiveSource || idx.Status == StatusCopiedLive {
+		if idx.Status == StatusSkipped {
 			return nil
 		}
-		return s.verifyFinishedLive(ctx, a, idx)
+		return s.verifyFinishedLive(ctx, clusters, a, idx)
 	}
-	if idx.Status != "completed" {
+	if idx.Status != StatusCompleted {
 		return nil
 	}
 	if idx.SourceUUID == "" || idx.TargetUUID == "" || idx.VerifiedHash == "" {
 		return fmt.Errorf("completed index %s has no verification checkpoint; manual verification is required", idx.Name)
 	}
-	src, dst := s.Source, s.Target
-	if a.Direction == "target->source" {
-		src, dst = dst, src
-	}
+	src, dst := clusters.ordered(a.Direction)
 	if idx.Remap.enabled() && idx.Remap.SourceDeleted {
-		j := &migrateJob{SourceIndex: idx.Name, SourceUUID: idx.SourceUUID, TargetIndex: idx.TargetIndex, TargetUUID: idx.TargetUUID, VerifiedHash: idx.VerifiedHash, VerifiedCount: idx.VerifiedCount, Remap: idx.Remap}
+		j := &migrateJob{SourceIndex: idx.Name, IndexCheckpoint: idx.IndexCheckpoint.clone()}
 		return s.verifyRemapAfterDeletion(ctx, src, dst, j)
 	}
 	if idx.Remap.enabled() {
-		j := &migrateJob{SourceIndex: idx.Name, TargetIndex: idx.TargetIndex, TargetUUID: idx.TargetUUID, Remap: idx.Remap}
+		j := &migrateJob{SourceIndex: idx.Name, IndexCheckpoint: idx.IndexCheckpoint.clone()}
 		if err := checkRemapMapping(ctx, dst, j); err != nil {
 			return err
 		}

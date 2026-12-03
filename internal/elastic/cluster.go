@@ -16,8 +16,13 @@ type ClusterInfo struct {
 	Disk        *DiskStats `json:"disk,omitempty"`
 }
 
-func (c *Client) GetClusterInfo(ctx context.Context, host string) (*ClusterInfo, error) {
-	info := &ClusterInfo{Host: host}
+// ClusterIdentity reads only the root endpoint: name, UUID and version. Use it
+// for identity guards; GetClusterInfo adds capacity details for display.
+func (c *Client) ClusterIdentity(ctx context.Context) (*ClusterInfo, error) {
+	info := &ClusterInfo{}
+	if len(c.cfg.Hosts) > 0 {
+		info.Host = c.cfg.Hosts[0]
+	}
 
 	resp, err := c.es.Info(c.es.Info.WithContext(ctx))
 	if err != nil {
@@ -48,25 +53,24 @@ func (c *Client) GetClusterInfo(ctx context.Context, host string) (*ClusterInfo,
 	info.ClusterName = infoResp.ClusterName
 	info.ClusterUUID = infoResp.ClusterUUID
 	info.Version = infoResp.Version.Number
+	return info, nil
+}
 
-	ds, err := c.GetDiskStats(ctx)
-	if err == nil {
+// GetClusterInfo returns the cluster identity plus disk capacity and node
+// count. Capacity details are best effort and omitted when unavailable.
+func (c *Client) GetClusterInfo(ctx context.Context) (*ClusterInfo, error) {
+	info, err := c.ClusterIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if ds, err := c.GetDiskStats(ctx); err == nil {
 		info.Disk = ds
 	}
-
-	nsResp, err := c.es.Nodes.Stats(
-		c.es.Nodes.Stats.WithContext(ctx),
-	)
-	if err == nil {
-		defer nsResp.Body.Close()
-		body, _ := io.ReadAll(nsResp.Body)
-		var ns struct {
-			Nodes map[string]any `json:"nodes"`
-		}
-		if json.Unmarshal(body, &ns) == nil {
-			info.NodeCount = len(ns.Nodes)
-		}
+	var health struct {
+		Nodes int `json:"number_of_nodes"`
 	}
-
+	if err := c.jsonRequest(ctx, "GET", "/_cluster/health", nil, &health); err == nil {
+		info.NodeCount = health.Nodes
+	}
 	return info, nil
 }
