@@ -4,7 +4,17 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"estui/internal/elastic"
 )
+
+// nodeName is the UI's name for a side.
+func nodeName(side string) string {
+	if side == "target" {
+		return "Node B"
+	}
+	return "Node A"
+}
 
 type PreviewRecovery struct {
 	Side        string `json:"side"`
@@ -48,6 +58,10 @@ func (s *Server) recoverPreview() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	client, cfg := s.clients().side(pending.Side)
+	if client == nil {
+		return fmt.Errorf("a query preview left index %s open on %s; connect that cluster so estui can close it again: %w",
+			pending.Index, nodeName(pending.Side), elastic.ErrNotConnected)
+	}
 	if len(cfg.Hosts) != 1 {
 		return fmt.Errorf("cannot restore preview without its configured cluster")
 	}

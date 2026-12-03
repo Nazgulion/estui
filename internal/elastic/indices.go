@@ -34,6 +34,9 @@ type IndexDetail struct {
 }
 
 func (c *Client) ListIndices(ctx context.Context) ([]IndexInfo, error) {
+	if c == nil {
+		return nil, ErrNotConnected
+	}
 	resp, err := c.es.Cat.Indices(
 		c.es.Cat.Indices.WithContext(ctx),
 		c.es.Cat.Indices.WithFormat("json"),
@@ -109,6 +112,9 @@ func optionalCatNumber(value *string) *int64 {
 // IndexStatus returns "open" or "close" for one index without listing the
 // whole cluster.
 func (c *Client) IndexStatus(ctx context.Context, name string) (string, error) {
+	if c == nil {
+		return "", ErrNotConnected
+	}
 	var indices []struct {
 		Name   string `json:"index"`
 		Status string `json:"status"`
@@ -141,6 +147,9 @@ func (e indexNotFound) Error() string        { return "index " + string(e) + " n
 func (e indexNotFound) Is(target error) bool { return target == ErrIndexNotFound }
 
 func (c *Client) GetIndexDetail(ctx context.Context, name string) (*IndexDetail, error) {
+	if c == nil {
+		return nil, ErrNotConnected
+	}
 	resp, err := c.es.Indices.Get(
 		[]string{name},
 		c.es.Indices.Get.WithContext(ctx),
@@ -183,6 +192,9 @@ func (c *Client) GetIndexDetail(ctx context.Context, name string) (*IndexDetail,
 }
 
 func (c *Client) Count(ctx context.Context, name string) (int64, error) {
+	if c == nil {
+		return 0, ErrNotConnected
+	}
 	resp, err := c.es.Count(
 		c.es.Count.WithContext(ctx),
 		c.es.Count.WithIndex(name),
@@ -216,6 +228,9 @@ func (c *Client) Count(ctx context.Context, name string) (int64, error) {
 }
 
 func (c *Client) OpenIndex(ctx context.Context, name string) error {
+	if c == nil {
+		return ErrNotConnected
+	}
 	resp, err := c.es.Indices.Open([]string{name}, c.es.Indices.Open.WithContext(ctx))
 	if err != nil {
 		return fmt.Errorf("open index %s: %w", name, err)
@@ -239,6 +254,9 @@ func (c *Client) OpenIndex(ctx context.Context, name string) error {
 }
 
 func (c *Client) CloseIndex(ctx context.Context, name string) error {
+	if c == nil {
+		return ErrNotConnected
+	}
 	resp, err := c.es.Indices.Close([]string{name}, c.es.Indices.Close.WithContext(ctx))
 	if err != nil {
 		return fmt.Errorf("close index %s: %w", name, err)
@@ -277,6 +295,9 @@ func (c *Client) CloseIndex(ctx context.Context, name string) error {
 }
 
 func (c *Client) DeleteIndex(ctx context.Context, name string) error {
+	if c == nil {
+		return ErrNotConnected
+	}
 	resp, err := c.es.Indices.Delete([]string{name}, c.es.Indices.Delete.WithContext(ctx))
 	if err != nil {
 		return fmt.Errorf("delete index %s: %w", name, err)
@@ -311,6 +332,9 @@ type DiskStats struct {
 }
 
 func (c *Client) GetDiskStats(ctx context.Context) (*DiskStats, error) {
+	if c == nil {
+		return nil, ErrNotConnected
+	}
 	resp, err := c.es.Cluster.Stats(
 		c.es.Cluster.Stats.WithContext(ctx),
 	)

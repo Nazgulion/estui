@@ -5,17 +5,17 @@
 #
 # Builds estui into ~/.local/bin, installs the unit for the current user,
 # points it at the config (default ~/.config/estui/config.yaml), then enables
-# and (re)starts it. Rerun it after pulling changes to update. Needs Go.
+# and (re)starts it. The config is optional: clusters are connected from the
+# UI. Rerun it after pulling changes to update. Needs Go.
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 config=${1:-${XDG_CONFIG_HOME:-$HOME/.config}/estui/config.yaml}
 if [[ ! -f $config ]]; then
-	echo "estui: config not found: $config" >&2
-	echo "Create it first (see README), or pass its path: $0 /path/to/config.yaml" >&2
-	exit 1
+	echo "No config at $config: estui uses the defaults (port 8080) and keeps its state in that directory."
+	mkdir -p -m 700 -- "$(dirname -- "$config")"
 fi
-config=$(realpath -- "$config")
+config=$(realpath -m -- "$config")
 bin_dir=$HOME/.local/bin
 units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 

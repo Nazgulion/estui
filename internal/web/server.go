@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net"
@@ -116,7 +117,7 @@ type Server struct {
 	stateMu sync.Mutex
 	state   MigrationState
 
-	// known are all configured clusters. Reconnecting to one of their hosts
+	// known are all configured clusters (often none). Reconnecting to one of their hosts
 	// reuses its credentials and TLS settings. Set before serving; read-only.
 	known      []config.ESConnection
 	ConfigPath string
@@ -230,7 +231,11 @@ func (s *Server) Run(ctx context.Context) error {
 	if err := s.LoadState(); err != nil {
 		return fmt.Errorf("load migration state: %w", err)
 	}
-	if err := s.recoverPreview(); err != nil {
+	// Clusters are usually connected later, from the UI. Until the preview's
+	// cluster is, every change except connecting is refused (connectionRequests).
+	if err := s.recoverPreview(); errors.Is(err, elastic.ErrNotConnected) {
+		s.Log.Warn("preview", "%v", err)
+	} else if err != nil {
 		return fmt.Errorf("restore interrupted preview: %w", err)
 	}
 	listener, err := net.Listen("tcp", s.listenAddress())
@@ -361,18 +366,24 @@ func (s *Server) handleDisk(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
+	// Like handleClusters, each side is reported on its own: working on one
+	// cluster needs no second one.
 	conn := s.clients()
-	srcDisk, err := conn.source.GetDiskStats(ctx)
-	if err != nil {
-		httpJSON(w, 500, map[string]string{"error": "source: " + err.Error()})
-		return
+	var source, target *elastic.DiskStats
+	var sourceErr, targetErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); source, sourceErr = conn.source.GetDiskStats(ctx) }()
+	go func() { defer wg.Done(); target, targetErr = conn.target.GetDiskStats(ctx) }()
+	wg.Wait()
+	errs := map[string]string{}
+	if sourceErr != nil {
+		errs["source"] = sourceErr.Error()
 	}
-	tgtDisk, err := conn.target.GetDiskStats(ctx)
-	if err != nil {
-		httpJSON(w, 500, map[string]string{"error": "target: " + err.Error()})
-		return
+	if targetErr != nil {
+		errs["target"] = targetErr.Error()
 	}
-	httpJSON(w, 200, map[string]any{"source": srcDisk, "target": tgtDisk})
+	httpJSON(w, 200, map[string]any{"source": source, "target": target, "errors": errs})
 }
 
 // indexAction applies one operation to each named source index. The caller must

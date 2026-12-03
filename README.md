@@ -14,8 +14,21 @@ the notes are bundled into the binary and work offline.
 
 ## Run
 
-Configure `sources`, `targets`, and optionally `port` in `config.yaml`, then run.
-The file must exist; estui does not generate one.
+```bash
+go run .
+```
+
+That is all estui needs: it starts with no cluster connected. Open the page,
+enter a cluster's address under **Node A** and click **Test Connection**. That
+one cluster is enough for the **Indices** tab (browse, open, close, delete). For
+a migration, the **Migration** tab also asks for **Node B**, the other cluster.
+Connect a different cluster to either node at any time, except while a migration
+is running.
+
+`config.yaml` is optional. Without it, estui uses port 8080 and keeps its log
+and `migration_state.json` in the working directory. Add one to change the port
+or log settings, or to give a cluster's credentials, which the UI's address
+field cannot carry:
 
 ```yaml
 port: 8082
@@ -31,14 +44,13 @@ targets:
     api_key: ...
 ```
 
-Credentials belong to a host. When the UI connects to, reconnects to, or swaps
-roles with any configured host, that host's credentials and CA are reused;
-unconfigured hosts are contacted without credentials.
-
-
+Every cluster listed is optional. Credentials belong to a host: when the UI
+connects to a host listed here, under either node, that host's credentials and
+CA are used; any other host is contacted without credentials. The first source
+and target are connected at startup when reachable; one that is not starts
+disconnected, with its address filled in for reconnecting.
 
 ```bash
-go run .
 # Override the configured port:
 go run . -port 8080
 # Or use another configuration file:
@@ -59,16 +71,26 @@ estui can run as a **systemd user service**: it runs as you, starts when you log
 in, restarts if it crashes, and shuts down cleanly. No root is needed.
 
 ```bash
-deploy/systemd/install.sh                      # uses ~/.config/estui/config.yaml
+deploy/systemd/install.sh                      # ~/.config/estui/config.yaml, which need not exist
 deploy/systemd/install.sh /path/to/config.yaml # or any other config
 ```
 
 The script builds estui into `~/.local/bin/estui`, installs
 `deploy/systemd/estui.service` into `~/.config/systemd/user/`, points it at the
 config in `estui.service.d/config.conf`, then enables and starts it. Rerun it after
-pulling changes to rebuild and restart. Migration state and a relative `log_file`
-stay beside the config, so pointing the service at an existing config keeps its
-history.
+pulling changes to rebuild and restart. No config file is needed. Migration state
+and a relative `log_file` live in the config's directory (`~/.config/estui` by
+default), so pointing the service at an existing config keeps its history.
+
+On a server without Go, build on your machine and copy the binary and unit:
+
+```bash
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o estui-linux-amd64 .
+scp estui-linux-amd64 server:.local/bin/estui
+scp deploy/systemd/estui.service server:.config/systemd/user/
+ssh server 'mkdir -p ~/.config/estui && systemctl --user daemon-reload && systemctl --user enable --now estui'
+ssh -t server sudo loginctl enable-linger '$USER'  # keep it running after you log out
+```
 
 ```bash
 systemctl --user status estui        # state, including "Serving on http://127.0.0.1:8082"

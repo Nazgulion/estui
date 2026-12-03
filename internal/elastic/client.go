@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,6 +18,11 @@ import (
 	"estui/internal/config"
 	"estui/internal/logging"
 )
+
+// ErrNotConnected is returned by every method of a nil *Client: a side of the
+// dashboard nobody has connected yet. estui starts with no clusters; the UI
+// connects each one when it is needed.
+var ErrNotConnected = errors.New("not connected: enter the cluster's address and connect")
 
 type Client struct {
 	es  *elasticsearch.Client
@@ -135,10 +141,17 @@ func serverMajor(es *elasticsearch.Client) (int, error) {
 	return major, err
 }
 
+// ES returns the underlying client, or nil when c is not connected.
 func (c *Client) ES() *elasticsearch.Client {
+	if c == nil {
+		return nil
+	}
 	return c.es
 }
 
 func (c *Client) Name() string {
+	if c == nil {
+		return ""
+	}
 	return c.cfg.Name
 }

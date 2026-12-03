@@ -59,6 +59,9 @@ func (s *Server) testConnection(w http.ResponseWriter, r *http.Request, side str
 		return
 	}
 	s.setConnection(side, client, cfg)
+	if err := s.recoverPreview(); err != nil {
+		s.Log.Warn("preview", "interrupted preview not restored yet: %v", err)
+	}
 	httpJSON(w, http.StatusOK, map[string]any{"ok": true, "info": info})
 }
 

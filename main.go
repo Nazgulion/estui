@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"estui/internal/config"
@@ -52,24 +53,33 @@ func run(ctx context.Context, cfgPath string, portOverride int) error {
 		return err
 	}
 
-	if len(cfg.Sources) == 0 {
-		return fail(errors.New("no source Elasticsearch configured"))
+	if _, err := os.Stat(cfgPath); errors.Is(err, os.ErrNotExist) {
+		log.Info("app", "no config file at %s; using defaults", cfgPath)
+		// Migration state is kept beside the config, even one not written yet.
+		if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+			return fail(fmt.Errorf("create state directory: %w", err))
+		}
 	}
-	if len(cfg.Targets) == 0 {
-		return fail(errors.New("no target Elasticsearch configured"))
+	// No cluster is needed to start: each side is connected from the UI when it
+	// is first used. A configured one is connected now if it is reachable;
+	// otherwise its address is offered in the UI.
+	connect := func(side string, conns []config.ESConnection) (*elastic.Client, config.ESConnection) {
+		if len(conns) == 0 {
+			log.Info("app", "no %s cluster configured; connect one from the UI", side)
+			return nil, config.ESConnection{}
+		}
+		client, err := elastic.NewClient(conns[0], log)
+		if err != nil {
+			log.Warn("app", "%s %s not connected: %v", side, conns[0].Name, err)
+			return nil, conns[0]
+		}
+		log.Info("app", "connected to %s: %s", side, conns[0].Name)
+		return client, conns[0]
 	}
-	srcClient, err := elastic.NewClient(cfg.Sources[0], log)
-	if err != nil {
-		return fail(fmt.Errorf("source connection failed: %w", err))
-	}
-	log.Info("app", "connected to source: %s", cfg.Sources[0].Name)
-	tgtClient, err := elastic.NewClient(cfg.Targets[0], log)
-	if err != nil {
-		return fail(fmt.Errorf("target connection failed: %w", err))
-	}
-	log.Info("app", "connected to target: %s", cfg.Targets[0].Name)
+	srcClient, srcCfg := connect("source", cfg.Sources)
+	tgtClient, tgtCfg := connect("target", cfg.Targets)
 
-	server := web.New(srcClient, tgtClient, cfg.Sources[0], cfg.Targets[0], cfgPath, log, port)
+	server := web.New(srcClient, tgtClient, srcCfg, tgtCfg, cfgPath, log, port)
 	server.AddConnections(append(append([]config.ESConnection{}, cfg.Sources...), cfg.Targets...)...)
 	fmt.Printf("estui web server → http://localhost:%d\n", port)
 	if err := server.Run(ctx); err != nil {

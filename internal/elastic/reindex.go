@@ -55,6 +55,9 @@ func stripReadOnly(settings map[string]any) map[string]any {
 }
 
 func (c *Client) CreateIndexFromSource(ctx context.Context, name string, detail *IndexDetail) error {
+	if c == nil {
+		return ErrNotConnected
+	}
 	body := map[string]any{}
 
 	body["settings"] = stripReadOnly(detail.Settings)
@@ -89,6 +92,9 @@ func (c *Client) CreateIndexFromSource(ctx context.Context, name string, detail 
 // GetTaskStatus reads a native reindex task. New copies no longer start native
 // tasks; this remains so checkpoints from older versions can be resumed.
 func (c *Client) GetTaskStatus(ctx context.Context, taskID string) (*MigrationTask, error) {
+	if c == nil {
+		return nil, ErrNotConnected
+	}
 	resp, err := c.es.Tasks.Get(
 		taskID,
 		c.es.Tasks.Get.WithContext(ctx),

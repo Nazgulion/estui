@@ -42,7 +42,11 @@ func (s *Server) connectionRequests(next http.Handler) http.Handler {
 		if r.Method == http.MethodPost {
 			s.operationMu.Lock()
 			defer s.operationMu.Unlock()
-			if err := s.recoverPreview(); err != nil {
+			// Connecting changes nothing in Elasticsearch, and is how the cluster an
+			// interrupted preview needs gets connected; testConnection then
+			// restores it. Everything else waits for the restore.
+			connecting := r.URL.Path == "/api/test-source" || r.URL.Path == "/api/test-dest"
+			if err := s.recoverPreview(); err != nil && !connecting {
 				httpJSON(w, 409, map[string]string{"error": err.Error()})
 				return
 			}

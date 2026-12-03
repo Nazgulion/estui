@@ -35,9 +35,10 @@ export const SECTIONS: readonly DocSection[] = [
           ]}
         />
         <p>
-          <strong>Node A</strong> and <strong>Node B</strong> are the two connections. They start as the first{' '}
-          <code>sources</code> and first <code>targets</code> entry in your config, and either can be pointed at
-          another host at any time. The arrow between them on the Migration tab sets which way data is copied.
+          <strong>Node A</strong> and <strong>Node B</strong> are the two connections. estui starts with neither
+          connected and needs no config: enter a cluster&rsquo;s address when you need it. The Indices tab needs only
+          Node A; a migration also needs Node B. Either can be pointed at another cluster at any time. The arrow
+          between them on the Migration tab sets which way data is copied.
         </p>
         <Callout tone="tip" title="The core promise">
           A copy is only marked <em>completed</em> after estui independently reads every document on both sides and
@@ -55,33 +56,22 @@ export const SECTIONS: readonly DocSection[] = [
       <>
         <Steps>
           <li>
-            <strong>Write a config file.</strong> estui never creates one for you. The smallest useful config names
-            one source and one target:
-            <Code lang="config.yaml">{`
-port: 8082
-sources:
-  - name: production
-    hosts: [https://es-a.example:9200]
-    api_key: "base64-api-key"
-targets:
-  - name: staging
-    hosts: [https://es-b.example:9200]
-    username: elastic
-    password: changeme
-`}</Code>
-          </li>
-          <li>
-            <strong>Start estui.</strong> It reads <code>config.yaml</code> from the current folder unless you pass a
-            path. From a source checkout, <code>go run .</code> works the same way.
+            <strong>Start estui.</strong> No config is needed. From a source checkout, <code>go run .</code> works
+            the same way.
             <Code lang="shell">{`
-./estui                          # uses ./config.yaml
-./estui -port 8090               # override the configured port
-./estui -port 8090 /etc/estui/config.yaml
+./estui                          # port 8080; reads ./config.yaml if there is one
+./estui -port 8090               # another port
+./estui /etc/estui/config.yaml   # another config (see Configuration)
 `}</Code>
           </li>
           <li>
-            <strong>Open the dashboard</strong> at <code>http://localhost:8082</code> (your configured port). The
-            green dots next to each node mean the connection works.
+            <strong>Open the dashboard</strong> at <code>http://localhost:8080</code> and connect{' '}
+            <strong>Node A</strong>: type its address, such as <code>http://es-a.internal:9200</code>, and press{' '}
+            <Kbd>Enter</Kbd>. That is enough for the Indices tab.
+          </li>
+          <li>
+            <strong>For a copy, connect Node B</strong> on the Migration tab the same way. A green dot next to each
+            node means the connection works.
           </li>
           <li>
             <strong>Block writes on the indices you want to copy.</strong> A strict copy requires it, so the source
@@ -112,10 +102,11 @@ PUT /orders-2024/_block/write
       <>
         <p>
           From a source checkout, one script builds estui, installs it as a systemd user service for you, and starts
-          it. No root is needed. Point it at your config; migration state and history stay beside that file.
+          it. No root and no config are needed: it serves on port 8080 and keeps migration state and history in{' '}
+          <code>~/.config/estui</code>. Pass a config to use another port, credentials or folder.
         </p>
         <Code lang="shell">{`
-deploy/systemd/install.sh                        # ~/.config/estui/config.yaml
+deploy/systemd/install.sh                        # ~/.config/estui/config.yaml, if it exists
 deploy/systemd/install.sh ~/estui/config.yaml    # or any other config
 `}</Code>
         <p>Run the same command again after updating estui to rebuild and restart it. Day to day:</p>
@@ -140,17 +131,21 @@ systemctl --user restart estui     # or stop / start
     id: 'configuration',
     group: 'Getting started',
     title: 'Configuration',
-    lead: 'Every setting in config.yaml, with defaults.',
+    lead: 'Optional settings in config.yaml, with defaults.',
     body: (
       <>
+        <p>
+          estui runs without a config file. Add one to change the port or logging, or to give credentials for
+          secured clusters, which a connection field cannot carry. Every key is optional.
+        </p>
         <Table
           head={['Key', 'Meaning']}
           rows={[
             [<code key="p">port</code>, <>Port to serve on, default <code>8080</code>. The <code>-port</code> flag overrides it.</>],
             [<code key="lf">log_file</code>, <>Log file path, default <code>estui.log</code>. A relative path is beside the config file. Rotated automatically.</>],
             [<code key="ll">log_level</code>, <><code>debug</code>, <code>info</code> (default), <code>warn</code> or <code>error</code>.</>],
-            [<code key="s">sources</code>, 'Clusters offered as Node A. The first one is connected at startup.'],
-            [<code key="t">targets</code>, 'Clusters offered as Node B. The first one is connected at startup.'],
+            [<code key="s">sources</code>, 'Clusters for Node A. The first one is connected at startup if it is reachable.'],
+            [<code key="t">targets</code>, 'Clusters for Node B. The first one is connected at startup if it is reachable.'],
           ]}
         />
         <p>Each entry in <code>sources</code> and <code>targets</code> takes:</p>
@@ -188,8 +183,8 @@ targets:
           that host, whichever list it is in. A host that is not in the config is contacted without credentials.
         </Callout>
         <Callout tone="warn" title="Keep the state file with the config">
-          Migration progress is saved to <code>migration_state.json</code> beside the config file, whatever folder
-          you start estui from. Keep it, and never delete it to get past an unresolved migration.
+          Migration progress is saved to <code>migration_state.json</code> beside the config file (or where it would
+          be, if there is none), whatever folder you start estui from. Keep it, and never delete it to get past an unresolved migration.
         </Callout>
       </>
     ),
@@ -201,6 +196,10 @@ targets:
     lead: 'Point Node A and Node B at any host, test them, and read their health at a glance.',
     body: (
       <>
+        <p>
+          Nothing is connected when estui starts (unless a config lists clusters). Connect only what the task needs:
+          Node A for the Indices tab, Node A and Node B for a migration.
+        </p>
         <p>
           Each connection row has a host field and a <strong>Test</strong> button (<strong>Reconnect</strong> on the
           Indices tab). estui only switches to a new host after the test succeeds, so a typo never drops a working

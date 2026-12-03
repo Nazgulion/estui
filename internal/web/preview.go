@@ -83,6 +83,9 @@ func previewCount(ctx context.Context, client *elastic.Client, index, query stri
 // countMatches counts the documents in index that match a Lucene query, and
 // fails rather than report a count from only some shards.
 func countMatches(ctx context.Context, client *elastic.Client, index, query string) (int64, error) {
+	if client == nil {
+		return 0, elastic.ErrNotConnected
+	}
 	q := map[string]any{"match_all": map[string]any{}}
 	if query != "" && query != "*" {
 		q = map[string]any{"query_string": map[string]any{"query": query}}

@@ -36,21 +36,20 @@ func DefaultConfig() *Config {
 	}
 }
 
-// Load reads the config file. A missing file is an error: a generated default
-// would have no clusters and could not start.
+// Load reads the config file. The file is optional: without it estui runs
+// with the defaults and no clusters, which are connected from the UI. Clusters
+// listed in it are optional too; they supply addresses and credentials.
 func Load(path string) (*Config, error) {
 	cfg := DefaultConfig()
 
 	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("config file %s not found; create it with at least one source and one target (see README)", path)
-		}
+	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
-
-	if err := yaml.Unmarshal(data, cfg); err != nil {
-		return nil, fmt.Errorf("parse config: %w", err)
+	if err == nil {
+		if err := yaml.Unmarshal(data, cfg); err != nil {
+			return nil, fmt.Errorf("parse config: %w", err)
+		}
 	}
 
 	if cfg.LogLevel == "" {

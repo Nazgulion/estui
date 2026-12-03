@@ -3,14 +3,19 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
-func TestLoadMissingFileIsAnError(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "not found") {
+func TestLoadWithoutAFileUsesDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	cfg, err := Load(path)
+	if err != nil {
 		t.Fatalf("missing config: %v", err)
+	}
+	// No clusters: they are connected from the UI.
+	if len(cfg.Sources) != 0 || len(cfg.Targets) != 0 || cfg.Port != 8080 || cfg.LogFile != filepath.Join(dir, "estui.log") {
+		t.Fatalf("defaults: %+v", cfg)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("Load must not create a config file")

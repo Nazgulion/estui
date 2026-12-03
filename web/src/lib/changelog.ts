@@ -13,6 +13,7 @@ export const RELEASES: readonly Release[] = [
     date: '2026-12-03',
     summary: 'Rebuilt web interface, built-in documentation, a Stop button and a systemd service',
     changes: [
+      ['Changed', 'estui starts without a config file and without any cluster: connect Node A when you need it, and Node B only for a migration. A config is still read for the port, logging and credentials, and a listed cluster that is unreachable no longer stops estui from starting.'],
       ['Added', 'Run estui as a systemd user service: deploy/systemd/install.sh builds, installs and starts it. Stopping or restarting it shuts down cleanly and checkpoints a running migration for Continue.'],
       ['Changed', 'A relative log_file is now written beside the config file, like the migration state, whatever folder estui is started from.'],
       ['Added', 'Documentation inside estui: click Docs in the top bar or press ? for a guide to configuration, browsing, migrating, live copy, mapping changes, recovery and troubleshooting, with copyable examples.'],

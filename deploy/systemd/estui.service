@@ -11,8 +11,9 @@ StartLimitBurst=3
 
 [Service]
 Type=notify
-# install.sh overrides this in estui.service.d/config.conf. Migration state
-# (migration_state.json) and a relative log_file live beside this file.
+# install.sh overrides this in estui.service.d/config.conf. The file is
+# optional (clusters are connected from the UI); migration state
+# (migration_state.json) and a relative log_file live in its directory.
 Environment=ESTUI_CONFIG=%h/.config/estui/config.yaml
 ExecStart=%h/.local/bin/estui ${ESTUI_CONFIG}
 Restart=on-failure

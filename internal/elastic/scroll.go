@@ -21,6 +21,12 @@ type Document struct {
 func (c *Client) ScrollAll(ctx context.Context, index string, batchSize int, query string) (<-chan []Document, <-chan error) {
 	docs := make(chan []Document)
 	errs := make(chan error, 1)
+	if c == nil {
+		close(docs)
+		errs <- ErrNotConnected
+		close(errs)
+		return docs, errs
+	}
 	go func() {
 		defer close(docs)
 		defer close(errs)
@@ -144,6 +150,9 @@ func (c *Client) clearScroll(ctx context.Context, scrollID string) error {
 }
 
 func (c *Client) BulkInsert(ctx context.Context, index string, docs []Document) (int, error) {
+	if c == nil {
+		return 0, ErrNotConnected
+	}
 	if len(docs) == 0 {
 		return 0, nil
 	}

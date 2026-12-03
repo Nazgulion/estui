@@ -122,6 +122,9 @@ func ReadableSourceIdentity(detail *IndexDetail) (string, error) {
 }
 
 func (c *Client) BlockWrites(ctx context.Context, index string) error {
+	if c == nil {
+		return ErrNotConnected
+	}
 	var response struct {
 		Acknowledged       bool              `json:"acknowledged"`
 		ShardsAcknowledged bool              `json:"shards_acknowledged"`
@@ -154,6 +157,9 @@ func (c *Client) BlockWrites(ctx context.Context, index string) error {
 // SetWriteBlock also works on closed indices. Before reading an open index for
 // verification, use BlockWrites as well to drain any in-flight writes.
 func (c *Client) SetWriteBlock(ctx context.Context, index string, blocked bool) error {
+	if c == nil {
+		return ErrNotConnected
+	}
 	var response struct {
 		Acknowledged bool `json:"acknowledged"`
 	}
@@ -167,6 +173,9 @@ func (c *Client) SetWriteBlock(ctx context.Context, index string, blocked bool) 
 }
 
 func (c *Client) RefreshIndex(ctx context.Context, index string) error {
+	if c == nil {
+		return ErrNotConnected
+	}
 	var response struct {
 		Shards struct {
 			Total  int `json:"total"`
@@ -185,6 +194,9 @@ func (c *Client) RefreshIndex(ctx context.Context, index string) error {
 // Creation must not publish aliases or activate lifecycle actions from templates.
 // Check all matching templates, including components, conservatively (even shadowed ones).
 func (c *Client) CheckTemplates(ctx context.Context, index string) error {
+	if c == nil {
+		return ErrNotConnected
+	}
 	if err := c.checkLegacyTemplates(ctx, index); err != nil {
 		return err
 	}
@@ -326,6 +338,9 @@ func (a *FingerprintAccumulator) Result() Fingerprint {
 }
 
 func (c *Client) Fingerprint(ctx context.Context, index, query string) (Fingerprint, error) {
+	if c == nil {
+		return Fingerprint{}, ErrNotConnected
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	docs, errs := c.ScrollAll(ctx, index, 1000, query)
@@ -354,6 +369,9 @@ func (c *Client) Fingerprint(ctx context.Context, index, query string) (Fingerpr
 }
 
 func (c *Client) WaitIndexGreen(ctx context.Context, index string) error {
+	if c == nil {
+		return ErrNotConnected
+	}
 	var response struct {
 		Status   string `json:"status"`
 		TimedOut bool   `json:"timed_out"`
@@ -370,6 +388,9 @@ func (c *Client) WaitIndexGreen(ctx context.Context, index string) error {
 // WaitIndexAllocated waits until every primary shard of index is assigned, so
 // reads after opening an index do not fail on unallocated shards.
 func (c *Client) WaitIndexAllocated(ctx context.Context, index string) error {
+	if c == nil {
+		return ErrNotConnected
+	}
 	var response struct {
 		Status   string `json:"status"`
 		TimedOut bool   `json:"timed_out"`
@@ -384,6 +405,9 @@ func (c *Client) WaitIndexAllocated(ctx context.Context, index string) error {
 }
 
 func (c *Client) CloneBlocked(ctx context.Context, source, target string) error {
+	if c == nil {
+		return ErrNotConnected
+	}
 	detail, err := c.GetIndexDetail(ctx, source)
 	if err != nil {
 		return err

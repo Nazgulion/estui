@@ -19,6 +19,9 @@ type ClusterInfo struct {
 // ClusterIdentity reads only the root endpoint: name, UUID and version. Use it
 // for identity guards; GetClusterInfo adds capacity details for display.
 func (c *Client) ClusterIdentity(ctx context.Context) (*ClusterInfo, error) {
+	if c == nil {
+		return nil, ErrNotConnected
+	}
 	info := &ClusterInfo{}
 	if len(c.cfg.Hosts) > 0 {
 		info.Host = c.cfg.Hosts[0]
@@ -59,6 +62,9 @@ func (c *Client) ClusterIdentity(ctx context.Context) (*ClusterInfo, error) {
 // GetClusterInfo returns the cluster identity plus disk capacity and node
 // count. Capacity details are best effort and omitted when unavailable.
 func (c *Client) GetClusterInfo(ctx context.Context) (*ClusterInfo, error) {
+	if c == nil {
+		return nil, ErrNotConnected
+	}
 	info, err := c.ClusterIdentity(ctx)
 	if err != nil {
 		return nil, err
