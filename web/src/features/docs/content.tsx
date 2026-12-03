@@ -86,8 +86,8 @@ PUT /orders-2024/_block/write
           </li>
         </Steps>
         <Callout title="Running on a server">
-          estui listens on <code>127.0.0.1</code> only. To use it on a remote machine, tunnel the port over SSH and
-          open it locally:
+          estui listens on <code>127.0.0.1</code> by default. To use it on a remote machine, tunnel the port over SSH
+          and open it locally, or open it to the network with a password (see Configuration):
           <Code lang="shell">{`ssh -L 8082:127.0.0.1:8082 user@server`}</Code>
         </Callout>
       </>
@@ -146,6 +146,10 @@ systemctl --user restart estui     # or stop / start
             [<code key="ll">log_level</code>, <><code>debug</code>, <code>info</code> (default), <code>warn</code> or <code>error</code>.</>],
             [<code key="s">sources</code>, 'Clusters for Node A. The first one is connected at startup if it is reachable.'],
             [<code key="t">targets</code>, 'Clusters for Node B. The first one is connected at startup if it is reachable.'],
+            [<code key="li">listen</code>, <>Address to serve on, without the port: <code>127.0.0.1</code> (default), one IP, or <code>0.0.0.0</code> for all. Anything but localhost requires <code>ui_password</code>.</>],
+            [<code key="ah">allowed_hosts</code>, 'Names or IPs, without a port, that people type in the browser. Other hosts are refused. A specific listen IP is added for you.'],
+            [<code key="up">ui_password</code>, 'Dashboard password, asked by the browser (any user name). Required, at least 12 characters, when listen is not localhost. Five wrong tries lock an address out for a minute.'],
+            [<><code>tls_cert</code> / <code>tls_key</code></>, 'PEM certificate and key: serve HTTPS. Set both or neither. Relative paths are beside the config.'],
           ]}
         />
         <p>Each entry in <code>sources</code> and <code>targets</code> takes:</p>
@@ -178,6 +182,19 @@ targets:
     hosts: [https://es-staging.internal:9200]
     api_key: "c3RhZ2luZy1rZXk6c2VjcmV0"
 `}</Code>
+        <Code lang="config.yaml — open to the network">{`
+listen: 0.0.0.0
+port: 8080
+allowed_hosts: [migrate.prod.example, 10.0.0.5]
+ui_password: "a long random secret"
+tls_cert: /etc/estui/cert.pem
+tls_key: /etc/estui/key.pem
+`}</Code>
+        <Callout tone="danger" title="Anyone who opens it can delete indices">
+          Keep <code>ui_password</code> secret, use HTTPS (<code>tls_cert</code>/<code>tls_key</code> or a TLS proxy
+          that keeps the Host header), and limit the port to admin machines with a firewall. Without HTTPS the
+          password crosses the network readable, and estui logs a warning.
+        </Callout>
         <Callout title="Credentials follow the host">
           When you type a host into a connection field, estui reuses the credentials and CA of the config entry with
           that host, whichever list it is in. A host that is not in the config is contacted without credentials.
@@ -612,9 +629,10 @@ PUT /logs-2024.01.*/_block/write
         </ul>
         <h3>Access</h3>
         <p>
-          The dashboard listens on <code>127.0.0.1</code>, accepts only <code>localhost</code> addresses on its own
-          port, and refuses cross-site requests. It has no login: anyone who can reach the port on this machine can
-          use it. Only one estui can run per user and state file.
+          By default the dashboard listens on <code>127.0.0.1</code>, accepts only <code>localhost</code> addresses on
+          its own port, and refuses cross-site requests, with no login: anyone who can reach the port on this machine
+          can use it. Opened to the network with <code>listen</code>, it requires <code>ui_password</code> and accepts
+          only the <code>allowed_hosts</code> names. Only one estui can run per user and state file.
         </p>
         <Callout tone="warn" title="Not a backup">
           estui copies indices; it does not replace Elasticsearch snapshots. Keep tested snapshots of anything you
@@ -663,7 +681,15 @@ PUT /logs-2024.01.*/_block/write
             ],
             [
               <q key="8">localhost access required</q>,
-              <>Open estui as <code key="u">http://localhost:&lt;port&gt;</code> or <code key="v">127.0.0.1</code>, not by another hostname. Use an SSH tunnel for remote access.</>,
+              <>Open estui as <code key="u">http://localhost:&lt;port&gt;</code> or <code key="v">127.0.0.1</code>, not by another hostname. Use an SSH tunnel, or <code key="l">listen</code> with <code key="a">allowed_hosts</code>, for remote access.</>,
+            ],
+            [
+              <q key="10">this address is not in allowed_hosts</q>,
+              <>The name or IP in the browser&rsquo;s address bar is not listed. Add it to <code key="a">allowed_hosts</code> (without a port) and restart.</>,
+            ],
+            [
+              <q key="11">set ui_password</q>,
+              <>estui refuses to start on a network address without a dashboard password. Add <code key="p">ui_password</code> (12+ characters) to the config.</>,
             ],
             [
               <q key="9">original deletion outcome is unknown; manual reconciliation required</q>,

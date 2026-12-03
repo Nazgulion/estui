@@ -59,11 +59,41 @@ go run . -port 8080 /path/to/config.yaml
 
 The configured port in this checkout is 8082; the default without a port setting
 is 8080. A relative `log_file` (default `estui.log`) is written beside the config
-file, like `migration_state.json`. Open `http://localhost:8082`. The server listens only on `127.0.0.1`,
+file, like `migration_state.json`. Open `http://localhost:8082`. By default the server listens only on `127.0.0.1`,
 accepts localhost Host headers for its configured port, and rejects cross-origin
 requests. For remote administration, use an SSH tunnel with the same local port,
-for example `ssh -L 8082:127.0.0.1:8082 user@server`. Local processes are trusted;
-this dashboard is not an authenticated multi-user service.
+for example `ssh -L 8082:127.0.0.1:8082 user@server`, or open it to the network
+(below). Local processes are trusted.
+
+### Open it to the network
+
+Anyone who can open the dashboard can delete indices on the clusters it is
+connected to, so estui serves the network only behind a password:
+
+```yaml
+listen: 0.0.0.0                    # or one address, such as 10.0.0.5
+port: 8080
+allowed_hosts:                     # names or IPs typed in the browser, no port
+  - migrate.prod.example
+  - 10.0.0.5
+ui_password: "a long random secret" # required off localhost; 12+ characters
+tls_cert: /etc/estui/cert.pem      # optional, both or neither: serve HTTPS
+tls_key: /etc/estui/key.pem
+```
+
+- The browser asks for the password once per session (any user name). Five
+  wrong passwords from one address lock it out for a minute.
+- Requests naming a host not in `allowed_hosts` (or localhost) are refused, which
+  stops hostile web pages from reaching estui through DNS tricks. A specific
+  `listen` address is allowed automatically; `0.0.0.0` needs the list.
+- Without `tls_cert`/`tls_key`, the password and cluster data cross the network
+  unencrypted and estui logs a warning. Use them, or a TLS reverse proxy that
+  passes the original Host header (behind a proxy, every user shares the proxy's
+  lockout).
+- Limit the port to admin machines with a firewall as well, for example
+  `sudo ufw allow from 10.0.0.0/24 to any port 8080 proto tcp`.
+- estui refuses to start with a non-localhost `listen` and no `ui_password`.
+  Setting `ui_password` on localhost requires it there too.
 
 ## Run as a systemd service
 

@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"crypto/tls"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -124,6 +125,14 @@ type Server struct {
 	StatePath  string
 	Log        *logging.Logger
 	Port       int
+
+	// Network access (see config.Config). The zero values serve plain HTTP on
+	// 127.0.0.1 to localhost only, without a password.
+	Listen       string
+	AllowedHosts []string
+	Password     string
+	TLSCert      string
+	TLSKey       string
 }
 
 func New(source, target *elastic.Client, sourceCfg, targetCfg config.ESConnection, configPath string, log *logging.Logger, port int) *Server {
@@ -186,7 +195,8 @@ func (s *Server) handler() http.Handler {
 
 	mux.Handle("/", staticHandler())
 
-	return localRequests(s.Port, s.connectionRequests(mux))
+	warn := func(format string, args ...any) { s.Log.Warn("web", format, args...) }
+	return knownHosts(s.Port, s.AllowedHosts, passwordRequired(s.Password, warn, s.connectionRequests(mux)))
 }
 
 // contentSecurityPolicy allows only this origin's scripts, styles and API. The
@@ -217,7 +227,13 @@ func staticHandler() http.Handler {
 	})
 }
 
-func (s *Server) listenAddress() string { return fmt.Sprintf("127.0.0.1:%d", s.Port) }
+func (s *Server) listenAddress() string {
+	host := s.Listen
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, fmt.Sprint(s.Port))
+}
 
 // Run serves the dashboard until ctx is cancelled, then shuts down cleanly
 // (see shutdown). It returns an error only if serving could not start or
@@ -238,15 +254,36 @@ func (s *Server) Run(ctx context.Context) error {
 	} else if err != nil {
 		return fmt.Errorf("restore interrupted preview: %w", err)
 	}
+	server := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
+	scheme := "http"
+	if s.TLSCert != "" {
+		cert, err := tls.LoadX509KeyPair(s.TLSCert, s.TLSKey)
+		if err != nil {
+			return fmt.Errorf("load tls_cert and tls_key: %w", err)
+		}
+		server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		scheme = "https"
+	}
 	listener, err := net.Listen("tcp", s.listenAddress())
 	if err != nil {
 		return err
 	}
-	address := "http://" + listener.Addr().String()
-	server := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
+	address := scheme + "://" + listener.Addr().String()
 	served := make(chan error, 1)
-	go func() { served <- server.Serve(listener) }()
+	go func() {
+		if server.TLSConfig != nil {
+			served <- server.ServeTLS(listener, "", "")
+		} else {
+			served <- server.Serve(listener)
+		}
+	}()
 	s.Log.Info("web", "starting server on %s", address)
+	if !config.IsLoopback(strings.Trim(s.Listen, "[]")) && s.Listen != "" {
+		s.Log.Info("web", "reachable from the network as %s (password required)", strings.Join(s.AllowedHosts, ", "))
+		if scheme == "http" {
+			s.Log.Warn("web", "serving plain HTTP: the dashboard password and cluster data cross the network unencrypted; set tls_cert and tls_key, or put a TLS proxy in front")
+		}
+	}
 	s.notify("READY=1\nSTATUS=Serving on " + address)
 
 	select {

@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +59,62 @@ func TestLoadPlacesRelativeLogFileBesideConfig(t *testing.T) {
 		if cfg.LogFile != want {
 			t.Fatalf("log_file %q: got %s, want %s", raw, cfg.LogFile, want)
 		}
+	}
+}
+
+func TestLoadNetworkAccess(t *testing.T) {
+	const password = "correct-horse-battery"
+	for _, tc := range []struct {
+		name, raw, err string
+		listen         string
+		hosts          []string
+	}{
+		{name: "default is loopback", raw: "", listen: "127.0.0.1"},
+		{name: "localhost", raw: "listen: localhost\n", listen: "localhost"},
+		{name: "network without password", raw: "listen: 0.0.0.0\nallowed_hosts: [a.example]\n", err: "set ui_password"},
+		{name: "short password", raw: "listen: 0.0.0.0\nallowed_hosts: [a.example]\nui_password: short\n", err: "at least 12"},
+		{name: "all interfaces need hosts", raw: "listen: 0.0.0.0\nui_password: " + password + "\n", err: "set allowed_hosts"},
+		{name: "all interfaces", raw: "listen: 0.0.0.0\nallowed_hosts: [A.Example, 10.0.0.5]\nui_password: " + password + "\n", listen: "0.0.0.0", hosts: []string{"a.example", "10.0.0.5"}},
+		{name: "specific IP is allowed", raw: "listen: 10.0.0.5\nui_password: " + password + "\n", listen: "10.0.0.5", hosts: []string{"10.0.0.5"}},
+		{name: "IPv6", raw: "listen: \"[::]\"\nallowed_hosts: [\"[fd00::5]\"]\nui_password: " + password + "\n", listen: "::", hosts: []string{"fd00::5"}},
+		{name: "port in listen", raw: "listen: 0.0.0.0:8080\n", err: "set the port with port"},
+		{name: "port in allowed host", raw: "listen: 0.0.0.0\nallowed_hosts: [a.example:8080]\nui_password: " + password + "\n", err: "without a scheme or port"},
+		{name: "scheme in allowed host", raw: "listen: 0.0.0.0\nallowed_hosts: [\"https://a.example\"]\nui_password: " + password + "\n", err: "without a scheme or port"},
+		{name: "half of TLS", raw: "tls_cert: cert.pem\n", err: "both tls_cert and tls_key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("got %v, want an error containing %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Listen != tc.listen || !slices.Equal(cfg.AllowedHosts, tc.hosts) {
+				t.Fatalf("listen %q hosts %q", cfg.Listen, cfg.AllowedHosts)
+			}
+		})
+	}
+}
+
+func TestLoadPlacesRelativeTLSFilesBesideConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("tls_cert: cert.pem\ntls_key: /etc/key.pem\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TLSCert != filepath.Join(dir, "cert.pem") || cfg.TLSKey != "/etc/key.pem" {
+		t.Fatalf("cert %s key %s", cfg.TLSCert, cfg.TLSKey)
 	}
 }

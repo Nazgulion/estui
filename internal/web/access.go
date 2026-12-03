@@ -1,24 +1,126 @@
 package web
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"fmt"
 	"mime"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
-// The dashboard is a local administration tool. Host validation also prevents
-// DNS rebinding; origin and content-type checks reject cross-site mutations.
-func localRequests(port int, next http.Handler) http.Handler {
+// Wrong passwords from one address lock it out for the rest of the window.
+const (
+	maxAuthFailures = 5
+	authWindow      = time.Minute
+)
+
+// passwordRequired asks for the dashboard password (HTTP Basic; the user name
+// is ignored) before serving anything. Browsers remember it for the session
+// and send it with every request, the page's API calls included.
+func passwordRequired(password string, log func(string, ...any), next http.Handler) http.Handler {
+	if password == "" {
+		return next
+	}
+	want := sha256.Sum256([]byte(password))
+	limiter := &authLimiter{failures: map[string]*authFailures{}}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		client, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			client = r.RemoteAddr
+		}
+		if wait, locked := limiter.locked(client, time.Now()); locked {
+			w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
+			httpJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many wrong passwords; try again in a minute"})
+			return
+		}
+		_, given, ok := r.BasicAuth()
+		got := sha256.Sum256([]byte(given))
+		if ok && subtle.ConstantTimeCompare(got[:], want[:]) == 1 {
+			limiter.succeeded(client)
+			next.ServeHTTP(w, r)
+			return
+		}
+		if ok {
+			limiter.failed(client, time.Now())
+			log("wrong dashboard password from %s", client)
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="estui", charset="UTF-8"`)
+		httpJSON(w, http.StatusUnauthorized, map[string]string{"error": "password required"})
+	})
+}
+
+type authFailures struct {
+	count int
+	since time.Time
+}
+
+// authLimiter counts wrong passwords per client address.
+type authLimiter struct {
+	mu       sync.Mutex
+	failures map[string]*authFailures
+}
+
+func (l *authLimiter) locked(client string, now time.Time) (time.Duration, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f := l.failures[client]
+	if f == nil || now.Sub(f.since) >= authWindow {
+		return 0, false
+	}
+	return authWindow - now.Sub(f.since), f.count >= maxAuthFailures
+}
+
+func (l *authLimiter) failed(client string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.failures) > 10000 {
+		for key, f := range l.failures {
+			if now.Sub(f.since) >= authWindow {
+				delete(l.failures, key)
+			}
+		}
+	}
+	f := l.failures[client]
+	if f == nil || now.Sub(f.since) >= authWindow {
+		f = &authFailures{since: now}
+		l.failures[client] = f
+	}
+	f.count++
+}
+
+func (l *authLimiter) succeeded(client string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.failures, client)
+}
+
+// knownHosts accepts only requests addressed to localhost on port, or to one
+// of allowed (lowercase names or IPs, any port, as behind a proxy). This
+// defeats DNS rebinding: a hostile page's requests name the hostile host.
+// Origin and content-type checks reject cross-site mutations.
+func knownHosts(port int, allowed []string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, requestPort, err := net.SplitHostPort(r.Host)
-		if err != nil || requestPort != fmt.Sprint(port) || (host != "localhost" && host != "127.0.0.1" && host != "::1") {
-			httpJSON(w, http.StatusForbidden, map[string]string{"error": "localhost access required"})
+		if err != nil {
+			host, requestPort = r.Host, ""
+		}
+		host = strings.ToLower(strings.Trim(host, "[]"))
+		local := requestPort == fmt.Sprint(port) && (host == "localhost" || host == "127.0.0.1" || host == "::1")
+		if !local && !slices.Contains(allowed, host) {
+			message := "localhost access required"
+			if len(allowed) > 0 {
+				message = "this address is not in allowed_hosts"
+			}
+			httpJSON(w, http.StatusForbidden, map[string]string{"error": message})
 			return
 		}
 		origin := r.Header.Get("Origin")
-		if (origin != "" && origin != "http://"+r.Host) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		if (origin != "" && origin != "http://"+r.Host && origin != "https://"+r.Host) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			httpJSON(w, http.StatusForbidden, map[string]string{"error": "same-origin access required"})
 			return
 		}

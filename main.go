@@ -81,7 +81,8 @@ func run(ctx context.Context, cfgPath string, portOverride int) error {
 
 	server := web.New(srcClient, tgtClient, srcCfg, tgtCfg, cfgPath, log, port)
 	server.AddConnections(append(append([]config.ESConnection{}, cfg.Sources...), cfg.Targets...)...)
-	fmt.Printf("estui web server → http://localhost:%d\n", port)
+	server.Listen, server.AllowedHosts, server.Password = cfg.Listen, cfg.AllowedHosts, cfg.UIPassword
+	server.TLSCert, server.TLSKey = cfg.TLSCert, cfg.TLSKey
 	if err := server.Run(ctx); err != nil {
 		return fail(fmt.Errorf("server error: %w", err))
 	}
