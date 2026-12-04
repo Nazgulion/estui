@@ -110,7 +110,12 @@ func DefaultConfig() *Config {
 // Load reads the config file. The file is optional: without it estui runs
 // with the defaults and no clusters, which are connected from the UI. Clusters
 // listed in it are optional too; they supply addresses and credentials.
-func Load(path string) (*Config, error) {
+// A relative log_file is placed beside the config, like the migration state.
+func Load(path string) (*Config, error) { return LoadIn(path, "") }
+
+// LoadIn is Load with the data directory, which holds the migration state and
+// a relative log_file, set to stateDir; empty means the config's directory.
+func LoadIn(path, stateDir string) (*Config, error) {
 	cfg := DefaultConfig()
 
 	data, err := os.ReadFile(path)
@@ -129,12 +134,15 @@ func Load(path string) (*Config, error) {
 	if cfg.LogFile == "" {
 		cfg.LogFile = "estui.log"
 	}
-	// Like the migration state, a relative log path is beside the config,
+	// Like the migration state, a relative log path is in the data directory,
 	// whatever directory estui is started from (a service has no useful one).
 	if !filepath.IsAbs(cfg.LogFile) {
-		dir, err := filepath.Abs(filepath.Dir(path))
+		if stateDir == "" {
+			stateDir = filepath.Dir(path)
+		}
+		dir, err := filepath.Abs(stateDir)
 		if err != nil {
-			return nil, fmt.Errorf("resolve config directory: %w", err)
+			return nil, fmt.Errorf("resolve state directory: %w", err)
 		}
 		cfg.LogFile = filepath.Join(dir, cfg.LogFile)
 	}

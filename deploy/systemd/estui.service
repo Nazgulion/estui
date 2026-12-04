@@ -4,10 +4,10 @@
 [Unit]
 Description=estui, local Elasticsearch migration dashboard
 Documentation=https://github.com/Nazgulion/estui#readme
-# Give up after three failed starts in two minutes, such as a bad config or
-# another estui already running.
-StartLimitIntervalSec=120
-StartLimitBurst=3
+# Stop restarting a service that keeps failing, such as one with a bad
+# config: five starts within a minute (manual restarts count too).
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=notify

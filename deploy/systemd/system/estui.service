@@ -1,0 +1,63 @@
+# estui as a system service: runs as the "estui" system user from boot.
+# Installed by deploy/systemd/system/install.sh (see README, "Run as a system
+# service"). Members of the estui group can start, stop and restart it
+# without sudo (50-estui.rules) and deploy a new /opt/estui/bin/estui.
+[Unit]
+Description=estui, Elasticsearch migration dashboard
+Documentation=https://github.com/Nazgulion/estui#readme
+After=network-online.target
+Wants=network-online.target
+# Stop restarting a service that keeps failing, such as one with a bad
+# config: five starts within a minute (manual restarts count too).
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=notify
+User=estui
+Group=estui
+# The config is optional; clusters are connected from the UI. Migration
+# state, history and the log file are kept in /var/lib/estui.
+ExecStart=/opt/estui/bin/estui -state-dir /var/lib/estui /etc/estui/config.yaml
+StateDirectory=estui
+StateDirectoryMode=0750
+CacheDirectory=estui
+CacheDirectoryMode=0700
+# The process lock is kept in /var/cache/estui.
+Environment=XDG_CACHE_HOME=/var/cache
+Restart=on-failure
+RestartSec=5
+# Stopping lets in-progress operations finish and checkpoints a running
+# migration (a delete or clone underway completes first). Use Continue after
+# the next start.
+TimeoutStopSec=5min
+UMask=0027
+
+# Sandboxing. estui writes only /var/lib/estui and /var/cache/estui, and
+# cannot read home directories: keep CA certificates and TLS files in
+# /etc/estui.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

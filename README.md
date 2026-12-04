@@ -55,6 +55,8 @@ disconnected, with its address filled in for reconnecting.
 go run . -port 8080
 # Or use another configuration file:
 go run . -port 8080 /path/to/config.yaml
+# Keep migration state and a relative log_file elsewhere than beside the config:
+go run . -state-dir /var/lib/estui /etc/estui/config.yaml
 ```
 
 The configured port in this checkout is 8082; the default without a port setting
@@ -97,8 +99,67 @@ tls_key: /etc/estui/key.pem
 
 ## Run as a systemd service
 
-estui can run as a **systemd user service**: it runs as you, starts when you log
-in, restarts if it crashes, and shuts down cleanly. No root is needed.
+Both ways restart estui if it crashes and stop it cleanly. On a server, use the
+**system service**: it starts at boot and is shared by every admin. On your own
+machine, the **user service** runs as you, without root.
+
+Stopping (`systemctl stop`, a restart, or Ctrl-C when run by hand) is clean:
+estui stops taking requests, lets state-changing operations finish, and stops a
+running migration at a resumable checkpoint, as the **Stop** button does; a
+delete or clone underway completes first. Click **Continue** after the next
+start. systemd waits up to 5 minutes (`TimeoutStopSec`) before forcing the
+process down. The units are `Type=notify`, so `systemctl start` returns once
+estui is serving.
+
+### On a server: system service
+
+Build the binary on a machine with Go, copy it and `deploy/systemd/system/` to
+the server, and run the installer there once with sudo:
+
+```bash
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o estui-linux-amd64 .
+scp -r estui-linux-amd64 deploy/systemd/system server:estui-install/
+ssh -t server sudo estui-install/system/install.sh estui-install/estui-linux-amd64 alice bob
+```
+
+It runs estui as the `estui` system user from boot, sandboxed, at
+`http://127.0.0.1:8080` until `/etc/estui/config.yaml` says otherwise (see
+[Open it to the network](#open-it-to-the-network)). The users named, and the
+one running sudo, join the `estui` group, which can do the day-to-day work
+**without sudo** (from their next login):
+
+```bash
+systemctl restart estui              # or stop / start; reset-failed after repeated failures
+systemctl status estui               # "Serving on http://127.0.0.1:8080"
+journalctl -u estui -f               # follow the log
+$EDITOR /etc/estui/config.yaml       # then restart
+```
+
+| Path | Contents |
+| --- | --- |
+| `/opt/estui/bin/estui` | the binary; the estui group may replace it |
+| `/etc/estui/config.yaml` | optional settings, editable by the estui group; keep CA and TLS files here too |
+| `/var/lib/estui` | migration state, history and log (`-state-dir`) |
+| `/etc/polkit-1/rules.d/50-estui.rules` | lets the estui group start, stop and restart the service |
+
+Deploy a new version without sudo:
+
+```bash
+scp estui-linux-amd64 server:/opt/estui/bin/.estui.new
+ssh server 'mv /opt/estui/bin/.estui.new /opt/estui/bin/estui && systemctl restart estui'
+```
+
+Rerun the installer to update the unit or the polkit rule, or to add admins; it
+keeps the config and state. The service cannot read home directories or write
+outside `/var/lib/estui` and `/var/cache/estui`. To remove it:
+
+```bash
+sudo systemctl disable --now estui
+sudo rm -r /etc/systemd/system/estui.service /etc/polkit-1/rules.d/50-estui.rules /opt/estui
+sudo systemctl daemon-reload   # /etc/estui and /var/lib/estui hold the config and history
+```
+
+### On your machine: user service
 
 ```bash
 deploy/systemd/install.sh                      # ~/.config/estui/config.yaml, which need not exist
@@ -110,32 +171,15 @@ The script builds estui into `~/.local/bin/estui`, installs
 config in `estui.service.d/config.conf`, then enables and starts it. Rerun it after
 pulling changes to rebuild and restart. No config file is needed. Migration state
 and a relative `log_file` live in the config's directory (`~/.config/estui` by
-default), so pointing the service at an existing config keeps its history.
-
-On a server without Go, build on your machine and copy the binary and unit:
-
-```bash
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o estui-linux-amd64 .
-scp estui-linux-amd64 server:.local/bin/estui
-scp deploy/systemd/estui.service server:.config/systemd/user/
-ssh server 'mkdir -p ~/.config/estui && systemctl --user daemon-reload && systemctl --user enable --now estui'
-ssh -t server sudo loginctl enable-linger '$USER'  # keep it running after you log out
-```
+default), so pointing the service at an existing config keeps its history. It
+runs while you are logged in; `sudo loginctl enable-linger "$USER"` starts it at
+boot instead.
 
 ```bash
 systemctl --user status estui        # state, including "Serving on http://127.0.0.1:8082"
 journalctl --user -u estui -f        # follow the log
 systemctl --user restart estui       # or stop / start
-sudo loginctl enable-linger "$USER"  # optional: start at boot, without logging in
 ```
-
-Stopping (`systemctl --user stop`, a restart, logout without lingering, or
-Ctrl-C when run by hand) is clean: estui stops taking requests, lets state-changing
-operations finish, and stops a running migration at a resumable checkpoint, as
-the **Stop** button does; a delete or clone underway completes first. Click
-**Continue** after the next start. systemd waits up to 5 minutes
-(`TimeoutStopSec`) before forcing the process down. The unit is `Type=notify`, so
-`systemctl start` returns once estui is serving.
 
 To remove it:
 

@@ -97,9 +97,42 @@ PUT /orders-2024/_block/write
     id: 'service',
     group: 'Getting started',
     title: 'Running as a service',
-    lead: 'Keep estui running in the background with systemd, starting when you log in.',
+    lead: 'Keep estui running with systemd: a system service on a server, or a user service on your machine.',
     body: (
       <>
+        <h3>On a server: system service</h3>
+        <p>
+          The system service runs estui as its own <code>estui</code> user from boot, sandboxed, and is shared by every
+          admin. Build the binary where Go is installed, copy it and <code>deploy/systemd/system</code> to the server,
+          and run the installer once with sudo, naming the admins:
+        </p>
+        <Code lang="shell">{`
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o estui-linux-amd64 .
+scp -r estui-linux-amd64 deploy/systemd/system server:estui-install/
+ssh -t server sudo estui-install/system/install.sh estui-install/estui-linux-amd64 alice bob
+`}</Code>
+        <p>
+          Admins (those named, and whoever ran sudo) join the <code>estui</code> group and, from their next login,
+          need no sudo for the daily work:
+        </p>
+        <Code lang="shell">{`
+systemctl restart estui             # or stop / start; reset-failed after repeated failures
+journalctl -u estui -f              # follow the log
+$EDITOR /etc/estui/config.yaml      # optional settings; restart afterwards
+`}</Code>
+        <Table
+          head={['Path', 'Contents']}
+          rows={[
+            [<code key="b">/opt/estui/bin/estui</code>, 'The binary. Admins may replace it, then restart.'],
+            [<code key="c">/etc/estui/config.yaml</code>, 'Optional settings. Keep CA and TLS files here: the service cannot read home directories.'],
+            [<code key="s">/var/lib/estui</code>, 'Migration state, history and log.'],
+          ]}
+        />
+        <Code lang="shell — deploy a new version">{`
+scp estui-linux-amd64 server:/opt/estui/bin/.estui.new
+ssh server 'mv /opt/estui/bin/.estui.new /opt/estui/bin/estui && systemctl restart estui'
+`}</Code>
+        <h3>On your machine: user service</h3>
         <p>
           From a source checkout, one script builds estui, installs it as a systemd user service for you, and starts
           it. No root and no config are needed: it serves on port 8080 and keeps migration state and history in{' '}
@@ -115,14 +148,14 @@ systemctl --user status estui      # is it running, and on which address
 journalctl --user -u estui -f      # follow the log
 systemctl --user restart estui     # or stop / start
 `}</Code>
-        <Callout title="Stopping is safe">
-          On stop, restart or logout, estui stops taking requests, lets operations in progress finish, and stops a
-          running migration at a resumable checkpoint, just like the <strong>Stop</strong> button. Click{' '}
-          <strong>Continue</strong> after it starts again.
-        </Callout>
         <Callout tone="tip" title="Start at boot">
-          A user service starts when you log in. To have it start at boot instead, enable lingering once:
+          A user service runs while you are logged in. To have it start at boot instead, enable lingering once:
           <Code lang="shell">{`sudo loginctl enable-linger "$USER"`}</Code>
+        </Callout>
+        <Callout title="Stopping is safe">
+          On stop or restart, estui stops taking requests, lets operations in progress finish, and stops a running
+          migration at a resumable checkpoint, just like the <strong>Stop</strong> button. Click{' '}
+          <strong>Continue</strong> after it starts again.
         </Callout>
       </>
     ),

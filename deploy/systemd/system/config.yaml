@@ -1,0 +1,40 @@
+## estui configuration.
+##
+## Lines starting with ## explain; lines starting with a single # are settings.
+## To use a setting, delete its # and put in your own value. Every setting is
+## optional: with none, estui serves http://127.0.0.1:8080 to this machine only
+## and clusters are connected from the page.
+##
+## After editing:  systemctl restart estui
+## If it fails:    journalctl -u estui -n 5 -l    (the last line says why)
+## Full reference: README, or Docs → Configuration in estui.
+
+# port: 8080
+# log_level: info
+
+## Open the dashboard to the network. Anyone who opens it can delete indices,
+## so off localhost a ui_password of 12+ characters is required, and
+## allowed_hosts must list the names or IPs typed in the browser (no http://,
+## no port). Make a password with:  openssl rand -base64 18
+# listen: 0.0.0.0
+# allowed_hosts: [migrate.example.internal, 10.0.0.5]
+# ui_password: "replace with a long random secret"
+
+## Optional HTTPS. Both files must exist in /etc/estui, readable by group
+## estui, or estui will not start. Leave these out to serve plain HTTP.
+# tls_cert: /etc/estui/cert.pem
+# tls_key: /etc/estui/key.pem
+
+## Credentials for secured clusters, used whenever the page connects to that
+## host. Not needed to connect a cluster from the page. Keep CA files in
+## /etc/estui: the service cannot read home directories.
+# sources:
+#   - name: production
+#     hosts: [https://es-a.internal:9200]
+#     api_key: "replace with the API key"
+#     ca_cert: /etc/estui/ca.pem
+# targets:
+#   - name: staging
+#     hosts: [https://es-b.internal:9200]
+#     username: estui
+#     password: "replace with the password"

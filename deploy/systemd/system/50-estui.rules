@@ -1,0 +1,16 @@
+// Members of the estui group may start, stop and restart estui.service, and
+// clear a hit start limit (reset-failed), without sudo. Nothing else, such as
+// disabling or editing the unit. Installed by deploy/systemd/system/install.sh.
+polkit.addRule(function (action, subject) {
+  if (action.id !== "org.freedesktop.systemd1.manage-units" ||
+      action.lookup("unit") !== "estui.service" ||
+      !subject.isInGroup("estui")) {
+    return polkit.Result.NOT_HANDLED;
+  }
+  var verb = action.lookup("verb");
+  if (verb === "start" || verb === "stop" || verb === "restart" || verb === "try-restart" ||
+      verb === "reset-failed") {
+    return polkit.Result.YES;
+  }
+  return polkit.Result.NOT_HANDLED;
+});

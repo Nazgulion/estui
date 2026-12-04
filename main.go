@@ -18,6 +18,7 @@ import (
 
 func main() {
 	port := flag.Int("port", 0, "web server port (overrides port in config.yaml)")
+	stateDir := flag.String("state-dir", "", "directory for migration_state.json and a relative log_file (default: the config file's directory)")
 	flag.Parse()
 	cfgPath := "config.yaml"
 	if flag.NArg() > 0 {
@@ -27,7 +28,7 @@ func main() {
 	// signal ends the process at once.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	context.AfterFunc(ctx, stop)
-	if err := run(ctx, cfgPath, *port); err != nil {
+	if err := run(ctx, cfgPath, *stateDir, *port); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -35,8 +36,8 @@ func main() {
 
 // run serves the web UI until ctx is cancelled or the server fails. Returning
 // instead of exiting lets deferred cleanup, such as flushing the log, run.
-func run(ctx context.Context, cfgPath string, portOverride int) error {
-	cfg, err := config.Load(cfgPath)
+func run(ctx context.Context, cfgPath, stateDir string, portOverride int) error {
+	cfg, err := config.LoadIn(cfgPath, stateDir)
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
@@ -55,10 +56,13 @@ func run(ctx context.Context, cfgPath string, portOverride int) error {
 
 	if _, err := os.Stat(cfgPath); errors.Is(err, os.ErrNotExist) {
 		log.Info("app", "no config file at %s; using defaults", cfgPath)
+	}
+	if stateDir == "" {
 		// Migration state is kept beside the config, even one not written yet.
-		if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
-			return fail(fmt.Errorf("create state directory: %w", err))
-		}
+		stateDir = filepath.Dir(cfgPath)
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return fail(fmt.Errorf("create state directory: %w", err))
 	}
 	// No cluster is needed to start: each side is connected from the UI when it
 	// is first used. A configured one is connected now if it is reachable;
@@ -83,6 +87,10 @@ func run(ctx context.Context, cfgPath string, portOverride int) error {
 	server.AddConnections(append(append([]config.ESConnection{}, cfg.Sources...), cfg.Targets...)...)
 	server.Listen, server.AllowedHosts, server.Password = cfg.Listen, cfg.AllowedHosts, cfg.UIPassword
 	server.TLSCert, server.TLSKey = cfg.TLSCert, cfg.TLSKey
+	if server.StatePath, err = filepath.Abs(filepath.Join(stateDir, "migration_state.json")); err != nil {
+		return fail(fmt.Errorf("resolve state directory: %w", err))
+	}
+	log.Info("app", "migration state: %s", server.StatePath)
 	if err := server.Run(ctx); err != nil {
 		return fail(fmt.Errorf("server error: %w", err))
 	}

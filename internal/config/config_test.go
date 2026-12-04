@@ -118,3 +118,47 @@ func TestLoadPlacesRelativeTLSFilesBesideConfig(t *testing.T) {
 		t.Fatalf("cert %s key %s", cfg.TLSCert, cfg.TLSKey)
 	}
 }
+
+func TestLoadInPlacesTheLogInTheStateDirectory(t *testing.T) {
+	state := t.TempDir()
+	cfg, err := LoadIn(filepath.Join(t.TempDir(), "config.yaml"), state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LogFile != filepath.Join(state, "estui.log") {
+		t.Fatalf("log file %s", cfg.LogFile)
+	}
+}
+
+// The service's starter config must load as installed, with any of its
+// settings uncommented, and even with one # stripped from every line: the
+// explanations are ## so they stay comments.
+func TestSystemServiceTemplate(t *testing.T) {
+	raw, err := os.ReadFile("../../deploy/systemd/system/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := func(text string) *Config {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, text)
+		}
+		return cfg
+	}
+	if cfg := load(string(raw)); cfg.Remote() || len(cfg.Sources) != 0 || cfg.TLSCert != "" {
+		t.Fatalf("installed template is not the defaults: %+v", cfg)
+	}
+	lines := strings.Split(string(raw), "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimPrefix(strings.TrimPrefix(line, "#"), " ")
+	}
+	cfg := load(strings.Join(lines, "\n"))
+	if !cfg.Remote() || len(cfg.Sources) != 1 || len(cfg.Targets) != 1 || cfg.TLSKey == "" {
+		t.Fatalf("uncommented template: %+v", cfg)
+	}
+}
