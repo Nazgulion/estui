@@ -272,6 +272,28 @@
   white-space: nowrap;
 }
 
+/* Open, Close and Delete for the panel's own selection, beside its heading. */
+.panelHeading {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.panelActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.panelActions .panelCount {
+  min-width: 0;
+  margin-right: 2px;
+  font-weight: 500;
+}
+.panelNotice {
+  padding: 10px 16px 0;
+}
+
 /* Start bar: selection summary and the two ways to begin. */
 .startBar {
   position: sticky;

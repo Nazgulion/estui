@@ -30,7 +30,15 @@ describe('http client', () => {
 
   it('rejects an index action response that does not cover every index', async () => {
     respond(200, { results: [{ index: 'a', ok: true }] })
-    await expect(httpApi.indexAction('close', ['a', 'b'], 's')).rejects.toThrow(/Incomplete/)
+    await expect(httpApi.indexAction('close', 'source', ['a', 'b'], 's')).rejects.toThrow(/Incomplete/)
+  })
+
+  it('names the node and the cluster it expects in an index action', async () => {
+    const fetch = respond(200, { results: [{ index: 'a', ok: true }] })
+    await httpApi.indexAction('delete', 'target', ['a'], 'uuid-b')
+    const [url, init] = fetch.mock.calls[0] ?? []
+    expect(url).toBe('/api/indices/delete')
+    expect(JSON.parse(init?.body as string)).toEqual({ side: 'target', indices: ['a'], cluster_uuid: 'uuid-b' })
   })
 
   it('treats a null index list as empty', async () => {

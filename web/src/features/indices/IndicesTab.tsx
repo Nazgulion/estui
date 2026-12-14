@@ -1,32 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
-import { errorMessage } from '../../api/client'
-import { useApi } from '../../api/context'
-import type { IndexAction } from '../../api/types'
-import { ClusterSummary, ConnectPrompt } from '../../components/Connection'
-import { ConfirmDialog } from '../../components/Dialog'
+import type { Side } from '../../api/types'
+import { ClusterSummary, ConnectPrompt, NODE_NAMES, NodeSwitch } from '../../components/Connection'
+import { IndexActionButtons, useIndexActions } from '../../components/IndexActions'
 import { FULL_COLUMNS, IndexTable, Pager } from '../../components/IndexTable'
-import { Badge, Button, Card, CardHeader, Notice, StatusDot, TextInput, type NoticeTone } from '../../components/ui/primitives'
+import { Badge, Button, Card, CardHeader, StatusDot, TextInput } from '../../components/ui/primitives'
 import type { Connections } from '../../hooks/useConnections'
 import type { ClusterView } from '../../hooks/useDashboard'
 import { paginate, type ListView, type ViewChange } from '../../lib/indexList'
 import connectionStyles from '../../components/Connection.module.css'
 import styles from './IndicesTab.module.css'
 
-const VERBS: Record<IndexAction, { label: string; progress: string; message: (count: number) => string }> = {
-  delete: { label: 'Delete', progress: 'Deleting', message: (n) => `Delete ${n} indices? Cannot be undone.` },
-  open: { label: 'Open', progress: 'Opening', message: (n) => `Open ${n} indices.` },
-  close: { label: 'Close', progress: 'Closing', message: (n) => `Close ${n} indices.` },
-}
-
-/** An action awaiting confirmation, pinned to the cluster that was displayed. */
-interface PendingAction {
-  action: IndexAction
-  names: string[]
-  sourceUUID: string
-}
-
 interface Props {
-  source: ClusterView
+  /** The node being browsed, and the cluster it is connected to. */
+  side: Side
+  onSideChange: (side: Side) => void
+  cluster: ClusterView
   connections: Connections
   view: ListView
   onViewChange: (change: ViewChange) => void
@@ -35,21 +22,24 @@ interface Props {
   refresh: () => Promise<void>
 }
 
-export function IndicesTab({ source, connections, view, onViewChange, selected, onSelect, refresh }: Props) {
-  const api = useApi()
-  const [pending, setPending] = useState<PendingAction | null>(null)
-  const [status, setStatus] = useState<{ tone: NoticeTone; text: string } | null>(null)
-  const clearTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  useEffect(() => () => { clearTimeout(clearTimer.current) }, [])
+export function IndicesTab({ side, onSideChange, cluster, connections, view, onViewChange, selected, onSelect, refresh }: Props) {
+  const actions = useIndexActions({ side, info: cluster.info, onSelect, refresh })
+  const name = NODE_NAMES[side]
+  const nodeSwitch = <NodeSwitch value={side} onChange={onSideChange} />
 
-  if (!source.ok && source.indices.length === 0) return <ConnectPrompt connections={connections} />
+  if (!cluster.ok && cluster.indices.length === 0) {
+    return (
+      <ConnectPrompt side={side} connections={connections}>
+        {nodeSwitch}
+      </ConnectPrompt>
+    )
+  }
 
-  const clusterUUID = source.info?.cluster_uuid
-  const page = paginate(source.indices, view, clusterUUID)
-  const toggle = (name: string) => {
+  const page = paginate(cluster.indices, view, cluster.info?.cluster_uuid)
+  const toggle = (index: string) => {
     onSelect((current) => {
       const next = new Set(current)
-      if (!next.delete(name)) next.add(name)
+      if (!next.delete(index)) next.add(index)
       return next
     })
   }
@@ -64,65 +54,39 @@ export function IndicesTab({ source, connections, view, onViewChange, selected, 
     })
   }
 
-  const run = async ({ action, names, sourceUUID }: PendingAction) => {
-    clearTimeout(clearTimer.current)
-    setStatus({ tone: 'busy', text: `${VERBS[action].progress} ${names.length} indices…` })
-    try {
-      const results = await api.indexAction(action, names, sourceUUID)
-      const failed = results.filter((result) => !result.ok)
-      // Failed indices stay selected so the action can be retried.
-      onSelect(() => new Set(failed.map((result) => result.index)))
-      const summary = `${names.length - failed.length} succeeded, ${failed.length} failed`
-      const details = failed.map((result) => `${result.index}: ${result.error ?? 'unknown error'}`).join('; ')
-      setStatus({ tone: failed.length ? 'error' : 'info', text: failed.length ? `${summary}: ${details}` : summary })
-      if (!failed.length) clearTimer.current = setTimeout(() => { setStatus(null) }, 3000)
-    } catch (error) {
-      setStatus({ tone: 'error', text: `Error: ${errorMessage(error)}` })
-    }
-    await refresh()
-  }
-
-  const request = (action: IndexAction) => {
-    if (!clusterUUID || selected.size === 0) return
-    setPending({ action, names: [...selected], sourceUUID: clusterUUID })
-  }
-
   return (
     <>
       <form
         className={connectionStyles.row}
-        aria-label="Node A connection"
+        aria-label={`${name} connection`}
         onSubmit={(event) => {
           event.preventDefault()
-          void connections.test('source')
+          void connections.test(side)
         }}
       >
-        <StatusDot state={connections.dot('source')} label="Node A connection" />
+        {nodeSwitch}
+        <StatusDot state={connections.dot(side)} label={`${name} connection`} />
         <TextInput
-          ref={connections.register('source')}
+          ref={connections.register(side)}
           className={connectionStyles.host}
-          aria-label="Node A host"
+          aria-label={`${name} host`}
           placeholder="http://host:9200"
-          value={connections.host('source')}
+          value={connections.host(side)}
           onChange={(event) => {
-            connections.setHost('source', event.target.value)
+            connections.setHost(side, event.target.value)
           }}
         />
-        <Button type="submit" small disabled={connections.testing.source}>
-          {connections.testing.source ? '…' : 'Reconnect'}
+        <Button type="submit" small disabled={connections.testing[side]}>
+          {connections.testing[side] ? '…' : 'Reconnect'}
         </Button>
-        <ClusterSummary info={source.info} disk={source.disk} meterWidth={80} />
+        <ClusterSummary info={cluster.info} disk={cluster.disk} meterWidth={80} />
       </form>
 
-      {status && (
-        <Notice tone={status.tone} onDismiss={status.tone === 'busy' ? undefined : () => { setStatus(null) }}>
-          {status.text}
-        </Notice>
-      )}
+      {actions.notice}
 
       <Card aria-label="Indices">
         <CardHeader>
-          <span className={styles.title}>Indices</span>
+          <span className={styles.title}>{name} indices</span>
           <TextInput
             className={styles.filter}
             type="search"
@@ -134,7 +98,7 @@ export function IndicesTab({ source, connections, view, onViewChange, selected, 
             }}
           />
           <Badge aria-label="Matching indices">
-            {page.matches.length}/{source.indices.length}
+            {page.matches.length}/{cluster.indices.length}
           </Badge>
         </CardHeader>
         <Pager label="Indices" view={view} page={page} onChange={onViewChange} />
@@ -145,7 +109,7 @@ export function IndicesTab({ source, connections, view, onViewChange, selected, 
           selectable
           selected={selected}
           onToggle={toggle}
-          emptyText={source.indices.length ? 'No matching indices' : 'No indices'}
+          emptyText={cluster.indices.length ? 'No matching indices' : 'No indices'}
         />
       </Card>
 
@@ -157,33 +121,13 @@ export function IndicesTab({ source, connections, view, onViewChange, selected, 
           Clear matches
         </Button>
         <span className={styles.count}>{selected.size} selected</span>
-        {(['open', 'close', 'delete'] as const).map((action) => (
-          <Button
-            key={action}
-            small
-            variant={action === 'delete' ? 'danger' : action === 'close' ? 'warn' : 'primary'}
-            disabled={selected.size === 0 || !clusterUUID}
-            onClick={() => { request(action) }}
-          >
-            {VERBS[action].label}
-          </Button>
-        ))}
+        <IndexActionButtons
+          disabled={selected.size === 0 || !actions.ready}
+          onAction={(action) => { actions.request(action, [...selected]) }}
+        />
       </div>
 
-      {pending && (
-        <ConfirmDialog
-          title={`⚠ ${VERBS[pending.action].label} ${pending.names.length} indices?`}
-          message={VERBS[pending.action].message(pending.names.length)}
-          items={pending.names}
-          confirmLabel="Yes"
-          danger
-          onCancel={() => { setPending(null) }}
-          onConfirm={() => {
-            setPending(null)
-            void run(pending)
-          }}
-        />
-      )}
+      {actions.dialog}
     </>
   )
 }

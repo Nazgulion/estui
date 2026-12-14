@@ -66,7 +66,7 @@ export class FakeApi implements Api {
   migrationStatus = vi.fn(() => Promise.resolve({ active: this.migrating, preparing: this.preparing, jobs: this.jobs }))
   checkCompat = vi.fn(() => (this.compat ? Promise.resolve(this.compat) : Promise.reject(new Error('no active migration'))))
   testConnection = vi.fn((_side: Side, _host: string): Promise<TestResult> => Promise.resolve({ ok: true, info: cluster('a') }))
-  indexAction = vi.fn((_action: string, indices: string[], _uuid: string) =>
+  indexAction = vi.fn((_action: string, _side: Side, indices: string[], _uuid: string) =>
     Promise.resolve(this.actionResults ? this.actionResults(indices) : indices.map((index) => ({ index, ok: true }))),
   )
   previewQuery = vi.fn((_side: Side, index: string, query: string) => Promise.resolve({ index, count: 42, query }))

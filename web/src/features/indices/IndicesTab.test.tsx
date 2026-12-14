@@ -88,7 +88,7 @@ describe('Indices tab', () => {
     api.clustersValue.source = cluster('replaced')
     await user.click(within(dialog).getByRole('button', { name: 'Yes' }))
 
-    expect(api.indexAction).toHaveBeenCalledWith('close', ['a', 'b'], 'a')
+    expect(api.indexAction).toHaveBeenCalledWith('close', 'source', ['a', 'b'], 'a')
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('1 succeeded, 1 failed: b: <img src=x onerror=alert(1)> forbidden')
     // Error text is rendered as text, never as markup.
@@ -150,6 +150,48 @@ describe('Indices tab', () => {
     await user.click(screen.getByRole('tab', { name: 'Migration' }))
     await user.click(screen.getByRole('tab', { name: 'Indices' }))
     expect(screen.getByText('0 selected')).toBeInTheDocument()
+  })
+
+  it('manages Node B without touching the Node A connection', async () => {
+    const api = new FakeApi()
+    api.clustersValue = { source: cluster('a', { host: 'http://node-a:9200' }), target: cluster('b', { host: 'http://node-b:9200' }) }
+    const { user } = await setup(api)
+    await user.type(screen.getByLabelText('Filter indices'), '^a-00')
+    await user.click(screen.getByRole('button', { name: 'Node B', pressed: false }))
+
+    expect(screen.getByLabelText('Node B host')).toHaveValue('http://node-b:9200')
+    expect(screen.queryByLabelText('Node A host')).toBeNull()
+    // Node B has its own filter.
+    expect(screen.getByLabelText('Filter indices')).toHaveValue('')
+    expect(visibleNames()[0]).toBe('b-000')
+
+    await user.click(screen.getByText('b-001'))
+    await user.click(screen.getByRole('button', { name: 'Open' }))
+    const dialog = screen.getByRole('dialog', { name: '⚠ Open 1 indices on Node B?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Yes' }))
+    expect(api.indexAction).toHaveBeenCalledWith('open', 'target', ['b-001'], 'b')
+    expect(api.testConnection).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Node A' }))
+    expect(screen.getByLabelText('Node A host')).toHaveValue('http://node-a:9200')
+    expect(screen.getByLabelText('Filter indices')).toHaveValue('^a-00')
+    // The Node B result is not shown against Node A.
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('keeps typed hosts for both nodes across tabs', async () => {
+    const api = new FakeApi()
+    api.clustersValue.target = null
+    const { user } = await setup(api)
+    await user.click(screen.getByRole('button', { name: 'Node B' }))
+    expect(screen.getByRole('heading', { name: 'Connect to Elasticsearch' })).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Node B host'), 'http://typed-b:9200')
+    await user.click(screen.getByRole('tab', { name: 'Migration' }))
+    expect(screen.getByLabelText('Node B host')).toHaveValue('http://typed-b:9200')
+    await user.click(screen.getByRole('tab', { name: 'Indices' }))
+    expect(screen.getByLabelText('Node B host')).toHaveValue('http://typed-b:9200')
+    await user.click(screen.getByRole('button', { name: 'Test Connection' }))
+    expect(api.testConnection).toHaveBeenCalledWith('target', 'http://typed-b:9200')
   })
 
   it('shows created times in UTC and placeholders for missing values', async () => {

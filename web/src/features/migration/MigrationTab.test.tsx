@@ -86,31 +86,55 @@ describe('index panels', () => {
     expect(panelNames('Node B indices')[0]).toBe('b-225')
   })
 
-  it('select only on the source side of the current direction', async () => {
+  it('start only from the copy source, while Node B keeps its own selection', async () => {
     const { user } = await openMigration()
-    const destination = panel('Node B indices')
-    expect(within(destination).queryAllByRole('checkbox')).toHaveLength(0)
-    expect(within(destination).getByRole('button', { name: 'All matches' })).toBeDisabled()
-    await user.click(within(destination).getByText('b-001'))
-    expect(screen.getByText('0 selected')).toBeInTheDocument()
+    await user.click(within(panel('Node B indices')).getByText('b-001'))
+    expect(within(panel('Node B indices')).getByText('Selected: 1')).toBeInTheDocument()
+    expect(screen.getByText('0 selected on Node A')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start' })).toBeDisabled()
   })
 
   it('clear the selection when the direction flips and then select on Node B', async () => {
     const { user } = await openMigration()
     await user.click(within(panel('Node A indices')).getByText('a-001'))
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(screen.getByText('1 selected on Node A')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /Flip direction/ }))
-    expect(screen.getByText('0 selected')).toBeInTheDocument()
+    expect(screen.getByText('0 selected on Node B')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /Flip direction/ }))
-    expect(screen.getByText('0 selected')).toBeInTheDocument()
+    expect(screen.getByText('0 selected on Node A')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: /Flip direction/ }))
     await user.type(screen.getByLabelText('Filter Node B indices'), '^b-1')
     await user.click(within(panel('Node B indices')).getByRole('button', { name: 'All matches' }))
-    expect(screen.getByText('100 selected')).toBeInTheDocument()
+    expect(screen.getByText('100 selected on Node B')).toBeInTheDocument()
     await user.click(within(panel('Node B indices')).getByRole('button', { name: 'Clear matches' }))
-    expect(screen.getByText('0 selected')).toBeInTheDocument()
+    expect(screen.getByText('0 selected on Node B')).toBeInTheDocument()
   })
+
+  for (const [side, name, prefix, uuid] of [
+    ['source', 'Node A indices', 'a', 'a'],
+    ['target', 'Node B indices', 'b', 'b'],
+  ] as const) {
+    it(`open, close and delete on ${name.slice(0, 6)} after confirming`, async () => {
+      const api = new FakeApi()
+      api.actionResults = (indices) => indices.map((index) => ({ index, ok: index !== `${prefix}-002`, error: 'forbidden' }))
+      const { user } = await openMigration(api)
+      const own = within(panel(name))
+      expect(own.getByRole('button', { name: 'Delete' })).toBeDisabled()
+      await user.click(own.getByText(`${prefix}-001`))
+      await user.click(own.getByText(`${prefix}-002`))
+      await user.click(own.getByRole('button', { name: 'Delete' }))
+
+      const dialog = screen.getByRole('dialog', { name: `⚠ Delete 2 indices on ${name.slice(0, 6)}?` })
+      expect(dialog).toHaveTextContent(`Delete 2 indices on ${name.slice(0, 6)} (${uuid})? Cannot be undone.`)
+      await user.click(within(dialog).getByRole('button', { name: 'Yes' }))
+      expect(api.indexAction).toHaveBeenCalledWith('delete', side, [`${prefix}-001`, `${prefix}-002`], uuid)
+      expect(await own.findByRole('alert')).toHaveTextContent(`1 succeeded, 1 failed: ${prefix}-002: forbidden`)
+      // The failure stays selected for a retry; the other panel is untouched.
+      expect(own.getByText('Selected: 1')).toBeInTheDocument()
+      expect(own.getByRole('checkbox', { name: `Select ${prefix}-002` })).toBeChecked()
+    })
+  }
 
   it('preview the selected Node B index when copying in reverse', async () => {
     const { api, user } = await openMigration()

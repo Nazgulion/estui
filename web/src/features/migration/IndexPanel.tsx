@@ -1,27 +1,32 @@
-import type { IndexRow } from '../../api/types'
+import type { ClusterInfo, IndexRow, Side } from '../../api/types'
+import { IndexActionButtons, useIndexActions } from '../../components/IndexActions'
 import { IndexTable, PANEL_COLUMNS, Pager } from '../../components/IndexTable'
 import { Button, Card, CardHeader, TextInput } from '../../components/ui/primitives'
 import { paginate, type ListView, type ViewChange } from '../../lib/indexList'
 import styles from './Migration.module.css'
 
 interface Props {
+  side: Side
   /** Accessible name, e.g. "Node A indices". */
   label: string
   heading: string
   indices: readonly IndexRow[]
-  cluster: string | undefined
+  info: ClusterInfo | null
   view: ListView
   onViewChange: (change: ViewChange) => void
-  /** Only the copy source of the current direction can be selected. */
-  isSource: boolean
   selected: ReadonlySet<string>
   onSelect: (update: (current: ReadonlySet<string>) => ReadonlySet<string>) => void
+  refresh: () => Promise<void>
 }
 
-export function IndexPanel({ label, heading, indices, cluster, view, onViewChange, isSource, selected, onSelect }: Props) {
-  const page = paginate(indices, view, cluster)
+/** One node's indices. Its selection is what Start copies when this node is
+ * the copy source, and what Open, Close and Delete act on either way. */
+export function IndexPanel({ side, label, heading, indices, info, view, onViewChange, selected, onSelect, refresh }: Props) {
+  const actions = useIndexActions({ side, info, onSelect, refresh })
+  const page = paginate(indices, view, info?.cluster_uuid)
+  // Only indices still listed count, so a vanished index is never acted on.
+  const chosen = indices.filter((index) => selected.has(index.name)).map((index) => index.name)
   const selectMatches = (select: boolean) => {
-    if (!isSource) return
     onSelect((current) => {
       const next = new Set(current)
       for (const index of page.matches) {
@@ -34,7 +39,17 @@ export function IndexPanel({ label, heading, indices, cluster, view, onViewChang
   return (
     <div className={styles.panel}>
       <Card aria-label={label}>
-        <CardHeader>{heading}</CardHeader>
+        <CardHeader>
+          <span className={styles.panelHeading}>{heading}</span>
+          <span className={styles.panelActions} role="group" aria-label={`${label} actions`}>
+            <span className={styles.panelCount}>Selected: {chosen.length}</span>
+            <IndexActionButtons
+              disabled={chosen.length === 0 || !actions.ready}
+              onAction={(action) => { actions.request(action, chosen) }}
+            />
+          </span>
+        </CardHeader>
+        {actions.notice && <div className={styles.panelNotice}>{actions.notice}</div>}
         <div className={styles.panelTools}>
           <TextInput
             type="search"
@@ -46,10 +61,10 @@ export function IndexPanel({ label, heading, indices, cluster, view, onViewChang
           <span className={styles.panelCount}>
             {page.matches.length}/{indices.length}
           </span>
-          <Button small variant="secondary" disabled={!isSource} title="Select every matching index across all pages" onClick={() => { selectMatches(true) }}>
+          <Button small variant="secondary" title="Select every matching index across all pages" onClick={() => { selectMatches(true) }}>
             All matches
           </Button>
-          <Button small variant="secondary" disabled={!isSource} title="Clear matching selections across all pages" onClick={() => { selectMatches(false) }}>
+          <Button small variant="secondary" title="Clear matching selections across all pages" onClick={() => { selectMatches(false) }}>
             Clear matches
           </Button>
         </div>
@@ -59,7 +74,7 @@ export function IndexPanel({ label, heading, indices, cluster, view, onViewChang
           compact
           rows={page.rows}
           columns={PANEL_COLUMNS}
-          selectable={isSource ? true : 'Flip direction to select indices from this cluster'}
+          selectable
           selected={selected}
           onToggle={(name) => {
             onSelect((current) => {
@@ -71,6 +86,7 @@ export function IndexPanel({ label, heading, indices, cluster, view, onViewChang
           emptyText={indices.length ? 'No matching indices' : 'No indices'}
         />
       </Card>
+      {actions.dialog}
     </div>
   )
 }

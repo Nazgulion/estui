@@ -34,7 +34,8 @@ export interface Api {
   migrationStatus(): Promise<MigrationStatus>
   checkCompat(): Promise<CompatResult>
   testConnection(side: Side, host: string): Promise<TestResult>
-  indexAction(action: IndexAction, indices: string[], sourceUUID: string): Promise<ActionResult[]>
+  /** Acts on one side's indices, if that side is still the cluster `clusterUUID`. */
+  indexAction(action: IndexAction, side: Side, indices: string[], clusterUUID: string): Promise<ActionResult[]>
   previewQuery(side: Side, index: string, query: string): Promise<PreviewResult>
   migrate(request: MigrateRequest): Promise<unknown>
   continueMigration(allowLiveSource: boolean): Promise<unknown>
@@ -81,10 +82,11 @@ export const httpApi: Api = {
   checkCompat: () => request('/api/check-compat'),
   testConnection: (side, host) =>
     request(side === 'source' ? '/api/test-source' : '/api/test-dest', { host }),
-  indexAction: async (action, indices, sourceUUID) => {
+  indexAction: async (action, side, indices, clusterUUID) => {
     const result = await request<{ results?: ActionResult[] }>(`/api/indices/${action}`, {
+      side,
       indices,
-      source_uuid: sourceUUID,
+      cluster_uuid: clusterUUID,
     })
     const results = asArray(result.results)
     if (results.length !== indices.length) throw new Error('Incomplete action response')

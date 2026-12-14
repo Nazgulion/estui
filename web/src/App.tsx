@@ -15,19 +15,23 @@ import { applyViewChange, DEFAULT_VIEW, type ListView, type ViewChange } from '.
 import styles from './App.module.css'
 
 type Tab = 'indices' | 'migration'
-type ListKey = 'indices' | Side
+/** Each index list keeps its own view: the Indices tab's per node, and the two migration panels. */
+type ListKey = `indices.${Side}` | Side
+type Selections = Record<Side, ReadonlySet<string>>
 
 const TABS: readonly { id: Tab; label: string }[] = [
   { id: 'indices', label: 'Indices' },
   { id: 'migration', label: 'Migration' },
 ]
 
-const NO_SELECTION: ReadonlySet<string> = new Set()
+const NO_SELECTIONS: Selections = { source: new Set(), target: new Set() }
 
 export function App({ pollInterval = 3000 }: { pollInterval?: number }) {
   const api = useApi()
   const { dashboard, refresh } = useDashboard(api, pollInterval)
   const [tab, setTab] = useState<Tab>('indices')
+  // The node the Indices tab shows; kept across tab switches.
+  const [indicesSide, setIndicesSide] = useState<Side>('source')
   const [direction, setDirection] = useState<Direction>('source->target')
   const [connectionEpoch, setConnectionEpoch] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
@@ -38,21 +42,27 @@ export function App({ pollInterval = 3000 }: { pollInterval?: number }) {
   const [tagA, setTagA] = useStoredState('estui.tag.nodeA')
   const [tagB, setTagB] = useStoredState('estui.tag.nodeB')
   const [views, setViews] = useState<Record<ListKey, ListView>>({
-    indices: DEFAULT_VIEW,
+    'indices.source': DEFAULT_VIEW,
+    'indices.target': DEFAULT_VIEW,
     source: DEFAULT_VIEW,
     target: DEFAULT_VIEW,
   })
 
-  // A selection only ever applies to the tab, direction and clusters it was
-  // made on: changing any of them, or reconnecting, clears it.
+  // Each node has its own selection, and it only ever applies to the tab,
+  // node, direction and clusters it was made on: changing any of them, or
+  // reconnecting, clears it.
   const selectionScope = [
     tab,
+    indicesSide,
     direction,
     dashboard.source.info?.cluster_uuid ?? '',
     dashboard.target.info?.cluster_uuid ?? '',
     connectionEpoch,
   ].join('|')
-  const [selected, setSelected] = useScopedState(selectionScope, NO_SELECTION)
+  const [selections, setSelections] = useScopedState(selectionScope, NO_SELECTIONS)
+  const select = (side: Side, update: (current: ReadonlySet<string>) => ReadonlySet<string>) => {
+    setSelections((prev) => ({ ...prev, [side]: update(prev[side]) }))
+  }
 
   const connections = useConnections(api, dashboard, refresh, {
     onConnected: useCallback(() => { setConnectionEpoch((n) => n + 1) }, []),
@@ -60,7 +70,8 @@ export function App({ pollInterval = 3000 }: { pollInterval?: number }) {
   })
 
   const changeView = (key: ListKey, change: ViewChange) => {
-    const cluster = (key === 'target' ? dashboard.target : dashboard.source).info?.cluster_uuid
+    const side: Side = key === 'target' || key === 'indices.target' ? 'target' : 'source'
+    const cluster = dashboard[side].info?.cluster_uuid
     setViews((prev) => ({ ...prev, [key]: applyViewChange(prev[key], change, cluster) }))
   }
 
@@ -136,12 +147,14 @@ export function App({ pollInterval = 3000 }: { pollInterval?: number }) {
           </p>
         ) : tab === 'indices' ? (
           <IndicesTab
-            source={dashboard.source}
+            side={indicesSide}
+            onSideChange={setIndicesSide}
+            cluster={dashboard[indicesSide]}
             connections={connections}
-            view={views.indices}
-            onViewChange={(change) => { changeView('indices', change) }}
-            selected={selected}
-            onSelect={setSelected}
+            view={views[`indices.${indicesSide}`]}
+            onViewChange={(change) => { changeView(`indices.${indicesSide}`, change) }}
+            selected={selections[indicesSide]}
+            onSelect={(update) => { select(indicesSide, update) }}
             refresh={refresh}
           />
         ) : (
@@ -158,8 +171,8 @@ export function App({ pollInterval = 3000 }: { pollInterval?: number }) {
             onFormChange={setForm}
             views={{ source: views.source, target: views.target }}
             onViewChange={changeView}
-            selected={selected}
-            onSelect={setSelected}
+            selected={selections}
+            onSelect={select}
             refresh={refresh}
             notify={setNotice}
           />

@@ -110,3 +110,41 @@
   border-color: var(--primary);
   box-shadow: var(--ring);
 }
+/* Node A / Node B choice for views that show one cluster at a time. */
+.nodeSwitch {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: rgb(0 0 0 / 20%);
+}
+.nodeOption {
+  height: 22px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius-xs) - 2px);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+}
+.nodeOption:hover {
+  color: var(--text);
+}
+.nodeOption[aria-pressed='true'] {
+  border-color: var(--primary-line);
+  background: var(--primary-bg);
+  color: var(--primary-soft);
+}
+.nodeOption:focus-visible {
+  outline: 2px solid var(--primary-line);
+  outline-offset: 1px;
+}
+.prompt > .nodeSwitch {
+  margin-bottom: 22px;
+}

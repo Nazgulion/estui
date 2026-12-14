@@ -1,4 +1,4 @@
-import type { SyntheticEvent } from 'react'
+import type { ReactNode, SyntheticEvent } from 'react'
 import type { ClusterInfo, ConnectionState, DiskStats, Side } from '../api/types'
 import type { Connections } from '../hooks/useConnections'
 import { Button, Meter, StatusDot, TextInput } from './ui/primitives'
@@ -95,35 +95,57 @@ export function ConnectionRow({ side, connections, info, disk, tag, saved, actio
   )
 }
 
-/** Shown in place of the index list until the source cluster is reachable. */
-export function ConnectPrompt({ connections }: { connections: Connections }) {
-  const dot = connections.dot('source')
+/** Chooses which node a single-cluster view shows. */
+export function NodeSwitch({ value, onChange }: { value: Side; onChange: (side: Side) => void }) {
+  return (
+    <span className={styles.nodeSwitch} role="group" aria-label="Show node">
+      {(['source', 'target'] as const).map((side) => (
+        <button
+          key={side}
+          type="button"
+          className={styles.nodeOption}
+          aria-pressed={value === side}
+          onClick={() => { onChange(side) }}
+        >
+          {NODE_NAMES[side]}
+        </button>
+      ))}
+    </span>
+  )
+}
+
+/** Shown in place of the index list until the node's cluster is reachable. */
+export function ConnectPrompt({ side, connections, children }: { side: Side; connections: Connections; children?: ReactNode }) {
+  const name = NODE_NAMES[side]
+  const dot = connections.dot(side)
   return (
     <div className={styles.prompt}>
+      {children}
       <div className={styles.promptIcon} aria-hidden="true">
         🔒
       </div>
       <h2 className={styles.promptTitle}>Connect to Elasticsearch</h2>
-      <p className={styles.promptHint}>Enter host to view and manage indices</p>
+      <p className={styles.promptHint}>Enter the {name} host to view and manage its indices</p>
       <form
         className={styles.promptForm}
+        aria-label={`${name} connection`}
         onSubmit={(event) => {
           event.preventDefault()
-          void connections.test('source')
+          void connections.test(side)
         }}
       >
-        <StatusDot state={dot} label={`Node A: ${dotLabels[dot]}`} />
+        <StatusDot state={dot} label={`${name}: ${dotLabels[dot]}`} />
         <TextInput
-          ref={connections.register('source')}
-          aria-label="Node A host"
+          ref={connections.register(side)}
+          aria-label={`${name} host`}
           placeholder="http://host:9200"
-          value={connections.host('source')}
+          value={connections.host(side)}
           onChange={(event) => {
-            connections.setHost('source', event.target.value)
+            connections.setHost(side, event.target.value)
           }}
         />
-        <Button type="submit" disabled={connections.testing.source}>
-          {connections.testing.source ? '…' : 'Test Connection'}
+        <Button type="submit" disabled={connections.testing[side]}>
+          {connections.testing[side] ? '…' : 'Test Connection'}
         </Button>
       </form>
     </div>

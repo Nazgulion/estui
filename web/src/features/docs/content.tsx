@@ -27,7 +27,7 @@ export const SECTIONS: readonly DocSection[] = [
         <Table
           head={['Section', 'What it does']}
           rows={[
-            [<strong key="i">Indices</strong>, 'Browse, filter and sort the indices on Node A, and open, close or delete them in bulk.'],
+            [<strong key="i">Indices</strong>, 'Browse, filter and sort the indices on Node A or Node B, and open, close or delete them in bulk.'],
             [
               <strong key="m">Migration</strong>,
               'Copy selected indices from one node to the other (or within one cluster), optionally filtered by a query or reindexed with a new mapping. Interrupted migrations are resumed here.',
@@ -37,7 +37,7 @@ export const SECTIONS: readonly DocSection[] = [
         <p>
           <strong>Node A</strong> and <strong>Node B</strong> are the two connections. estui starts with neither
           connected and needs no config: enter a cluster&rsquo;s address when you need it. The Indices tab needs only
-          Node A; a migration also needs Node B. Either can be pointed at another cluster at any time. The arrow
+          the node it shows; a migration needs both. Either can be pointed at another cluster at any time. The arrow
           between them on the Migration tab sets which way data is copied.
         </p>
         <Callout tone="tip" title="The core promise">
@@ -248,7 +248,7 @@ tls_key: /etc/estui/key.pem
       <>
         <p>
           Nothing is connected when estui starts (unless a config lists clusters). Connect only what the task needs:
-          Node A for the Indices tab, Node A and Node B for a migration.
+          one node for the Indices tab, Node A and Node B for a migration.
         </p>
         <p>
           Each connection row has a host field and a <strong>Test</strong> button (<strong>Reconnect</strong> on the
@@ -284,9 +284,15 @@ tls_key: /etc/estui/key.pem
     id: 'indices',
     group: 'Using estui',
     title: 'Indices tab',
-    lead: 'Find indices on Node A quickly, then open, close or delete them in bulk.',
+    lead: 'Find indices on Node A or Node B quickly, then open, close or delete them in bulk.',
     body: (
       <>
+        <h3>Choosing a node</h3>
+        <p>
+          The <strong>Node A</strong> / <strong>Node B</strong> switch at the left of the connection bar picks the
+          cluster to browse. Both connections stay as they are, so you never retype a host to look at the other
+          node. Each node keeps its own filter, sorting and page; switching clears the selection.
+        </p>
         <h3>Filtering</h3>
         <p>
           The filter box takes a regular expression, matched anywhere in the index name and ignoring case. It filters
@@ -321,8 +327,8 @@ tls_key: /etc/estui/key.pem
         <h3>Bulk actions</h3>
         <p>
           <strong>Open</strong>, <strong>Close</strong> and <strong>Delete</strong> act on the selection and always ask
-          first, listing every index. estui checks that Node A is still the cluster you were looking at before
-          acting. Indices that fail stay selected with the reason shown, so you can retry them.
+          first, naming the node and cluster and listing every index. estui checks that the node is still connected to
+          the cluster you were looking at before acting. Indices that fail stay selected with the reason shown, so you can retry them.
         </p>
         <Callout tone="danger" title="Delete is permanent">
           Deleted indices cannot be recovered except from a snapshot. Bulk actions are disabled while a migration is
@@ -343,8 +349,8 @@ tls_key: /etc/estui/key.pem
             <strong>Connect both nodes</strong> on the Migration tab. Index lists appear once both connections work.
           </li>
           <li>
-            <strong>Choose the direction</strong> with the button between the nodes. Only the side being copied from
-            can be selected.
+            <strong>Choose the direction</strong> with the button between the nodes. Start copies the selection on
+            the side being copied from; the count beside Start names that node.
           </li>
           <li>
             <strong>Select indices</strong> in that side’s panel, optionally narrowing the documents with a{' '}
@@ -358,6 +364,11 @@ tls_key: /etc/estui/key.pem
             confirm.
           </li>
         </Steps>
+        <p>
+          Each panel also has its own <strong>Open</strong>, <strong>Close</strong> and <strong>Delete</strong> for the
+          indices selected in it, on either node, so you can tidy up before or after a copy without leaving the tab.
+          They ask first, like on the Indices tab.
+        </p>
         <h3>Before you start</h3>
         <p>
           By default every source index must already have a write block, so it cannot change while being compared.

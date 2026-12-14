@@ -81,8 +81,14 @@ type migrateJob struct {
 }
 
 type bulkRequest struct {
-	SourceUUID string   `json:"source_uuid"`
-	Indices    []string `json:"indices"`
+	// Side is the cluster to act on: "source" (Node A, the default) or
+	// "target" (Node B).
+	Side string `json:"side"`
+	// ClusterUUID is the cluster the operator was looking at. SourceUUID is
+	// its older name, accepted for Node A only.
+	ClusterUUID string   `json:"cluster_uuid"`
+	SourceUUID  string   `json:"source_uuid"`
+	Indices     []string `json:"indices"`
 }
 
 type actionResult struct {
@@ -423,9 +429,9 @@ func (s *Server) handleDisk(w http.ResponseWriter, r *http.Request) {
 	httpJSON(w, 200, map[string]any{"source": source, "target": target, "errors": errs})
 }
 
-// indexAction applies one operation to each named source index. The caller must
-// echo the source cluster UUID it displayed, so a reconnect between rendering
-// and confirming can never redirect a destructive action to another cluster.
+// indexAction applies one operation to each named index on one side. The
+// caller must name the cluster it displayed, so a reconnect between viewing and
+// confirming never sends the action to another cluster.
 func (s *Server) indexAction(name string, op func(*elastic.Client, context.Context, string) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -441,27 +447,40 @@ func (s *Server) indexAction(name string, op func(*elastic.Client, context.Conte
 			httpJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		if req.SourceUUID == "" {
-			httpJSON(w, http.StatusBadRequest, map[string]string{"error": "source_uuid is required; reload before applying this action"})
+		side := req.Side
+		if side == "" {
+			side = "source"
+		}
+		if side != "source" && side != "target" {
+			httpJSON(w, http.StatusBadRequest, map[string]string{"error": `side must be "source" or "target"`})
 			return
 		}
-		source := s.clients().source
+		node := map[string]string{"source": "Node A", "target": "Node B"}[side]
+		expected := req.ClusterUUID
+		if expected == "" && side == "source" {
+			expected = req.SourceUUID
+		}
+		if expected == "" {
+			httpJSON(w, http.StatusBadRequest, map[string]string{"error": "cluster_uuid is required; reload before applying this action"})
+			return
+		}
+		client, _ := s.clients().side(side)
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		info, err := source.ClusterIdentity(ctx)
+		info, err := client.ClusterIdentity(ctx)
 		cancel()
-		if err != nil || info.ClusterUUID != req.SourceUUID {
-			httpJSON(w, http.StatusConflict, map[string]string{"error": "source connection changed; reload before applying this action"})
+		if err != nil || info.ClusterUUID != expected {
+			httpJSON(w, http.StatusConflict, map[string]string{"error": node + " connection changed; reload before applying this action"})
 			return
 		}
 		results := make([]actionResult, len(req.Indices))
 		for i, index := range req.Indices {
 			ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-			err := op(source, ctx, index)
+			err := op(client, ctx, index)
 			cancel()
 			results[i] = actionResult{Index: index, OK: err == nil}
 			if err != nil {
 				results[i].Error = err.Error()
-				s.Log.Warn("web", "%s %s failed: %v", name, index, err)
+				s.Log.Warn("web", "%s %s on %s failed: %v", name, index, node, err)
 			}
 		}
 		httpJSON(w, http.StatusOK, map[string]any{"results": results})

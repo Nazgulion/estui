@@ -241,7 +241,7 @@ export function IndexTable({ label, rows, columns, selectable, selected, onToggl
                 key={index.name}
                 aria-selected={canSelect ? isSelected : undefined}
                 data-selectable={canSelect}
-                title={canSelect ? 'Select source index' : selectable}
+                title={canSelect ? 'Select index' : selectable}
                 onClick={canSelect ? () => { onToggle(index.name) } : undefined}
               >
                 <td className={styles.select}>

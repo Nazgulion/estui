@@ -25,6 +25,7 @@ export interface MigrationForm {
 }
 
 type Selection = ReadonlySet<string>
+type SelectionUpdate = (current: Selection) => Selection
 
 interface Props {
   dashboard: Dashboard
@@ -37,8 +38,9 @@ interface Props {
   onFormChange: (form: MigrationForm) => void
   views: Record<Side, ListView>
   onViewChange: (side: Side, change: ViewChange) => void
-  selected: Selection
-  onSelect: (update: (current: Selection) => Selection) => void
+  /** Each node's own selection; the copy source's is what Start copies. */
+  selected: Record<Side, Selection>
+  onSelect: (side: Side, update: SelectionUpdate) => void
   refresh: () => Promise<void>
   notify: (message: string) => void
 }
@@ -55,12 +57,13 @@ export function MigrationTab(props: Props) {
   const sourceSide: Side = direction === 'source->target' ? 'source' : 'target'
   const copySource = dashboard[sourceSide]
   // Selections are listed in the copy source's order.
-  const selectedRows = copySource.indices.filter((index) => selected.has(index.name))
+  const selectedRows = copySource.indices.filter((index) => selected[sourceSide].has(index.name))
+  const clearSelection = () => { onSelect(sourceSide, () => new Set()) }
 
   const startMigration = async (request: MigrateRequest) => {
     await api.migrate(request)
     setDialog(null)
-    onSelect(() => new Set())
+    clearSelection()
     await refresh()
   }
 
@@ -105,7 +108,7 @@ export function MigrationTab(props: Props) {
   const continueMigration = async (allowLiveSource: boolean) => {
     try {
       await api.continueMigration(allowLiveSource)
-      onSelect(() => new Set())
+      clearSelection()
       return true
     } catch (error) {
       notify(`Continue failed: ${errorMessage(error)}`)
@@ -195,21 +198,24 @@ export function MigrationTab(props: Props) {
             {(['source', 'target'] as const).map((side) => (
               <IndexPanel
                 key={side}
+                side={side}
                 label={`${NODE_NAMES[side]} indices`}
                 heading={heading(side)}
                 indices={dashboard[side].indices}
-                cluster={dashboard[side].info?.cluster_uuid}
+                info={dashboard[side].info}
                 view={props.views[side]}
                 onViewChange={(change) => { props.onViewChange(side, change) }}
-                isSource={side === sourceSide}
-                selected={selected}
-                onSelect={onSelect}
+                selected={selected[side]}
+                onSelect={(update) => { onSelect(side, update) }}
+                refresh={refresh}
               />
             ))}
           </div>
 
           <div className={styles.startBar}>
-            <span className={styles.selectedCount}>{selectedRows.length} selected</span>
+            <span className={styles.selectedCount}>
+              {selectedRows.length} selected on {NODE_NAMES[sourceSide]}
+            </span>
             <span className={styles.note}>Verified copy through estui</span>
             <TextInput
               className={styles.description}

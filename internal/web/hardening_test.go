@@ -178,6 +178,46 @@ func TestIndexActionsRequireDisplayedSourceCluster(t *testing.T) {
 	}
 }
 
+func TestIndexActionsOnNodeB(t *testing.T) {
+	changed := func(f *fakeCluster) bool {
+		for _, r := range f.requests {
+			if strings.HasPrefix(r, "DELETE /test") || strings.HasSuffix(r, "/test/_open") || strings.HasSuffix(r, "/test/_close") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, action := range []string{"delete", "open", "close"} {
+		t.Run(action, func(t *testing.T) {
+			s, a, b := testServer(t)
+			b.indices["test"] = true
+			for _, tc := range []struct {
+				body string
+				code int
+			}{
+				{`{"indices":["test"],"side":"elsewhere","cluster_uuid":"dest"}`, http.StatusBadRequest},
+				// Node A's identity, or its older field name, never authorizes Node B.
+				{`{"indices":["test"],"side":"target","source_uuid":"dest"}`, http.StatusBadRequest},
+				{`{"indices":["test"],"side":"target","cluster_uuid":"source"}`, http.StatusConflict},
+			} {
+				if w := call(s, "/api/indices/"+action, tc.body); w.Code != tc.code {
+					t.Fatalf("%s: got %d %s, want %d", tc.body, w.Code, w.Body.String(), tc.code)
+				}
+			}
+			if changed(a) || changed(b) {
+				t.Fatalf("index changed without a matching cluster: A %v, B %v", a.requests, b.requests)
+			}
+			w := call(s, "/api/indices/"+action, `{"indices":["test"],"side":"target","cluster_uuid":"dest"}`)
+			if w.Code != 200 || !strings.Contains(w.Body.String(), `"ok":true`) {
+				t.Fatalf("%d %s", w.Code, w.Body.String())
+			}
+			if !changed(b) || changed(a) {
+				t.Fatalf("action went to the wrong cluster: A %v, B %v", a.requests, b.requests)
+			}
+		})
+	}
+}
+
 func TestLifecycleTransitionTables(t *testing.T) {
 	for _, tc := range []struct {
 		from, to JobStatus

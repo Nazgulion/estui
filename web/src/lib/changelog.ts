@@ -9,6 +9,16 @@ export interface Release {
 // Keep entries about user-visible changes; do not invent historical release dates.
 export const RELEASES: readonly Release[] = [
   {
+    version: '3.3.0',
+    date: '2026-12-14',
+    summary: 'Manage Node B indices without reconnecting',
+    changes: [
+      ['Added', 'The Indices tab has a Node A / Node B switch. Browsing and acting on Node B no longer means typing its host into Node A, which replaced the Node A connection and left the Migration tab showing the wrong hosts. Each node keeps its own filter, sorting and page.'],
+      ['Added', 'Open, Close and Delete on both panels of the Migration tab, each acting on that panel’s own selection after a confirmation that names the node and cluster.'],
+      ['Changed', 'Both migration panels can be selected. Start copies the selection on the side being copied from, and the count beside it names that node.'],
+    ],
+  },
+  {
     version: '3.2.0',
     date: '2026-12-03',
     summary: 'Rebuilt web interface, built-in documentation, a Stop button and a systemd service',
