@@ -3,6 +3,7 @@ package elastic
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -207,6 +208,57 @@ func TestClientRejectsUnsafeEndpointsBeforeConnecting(t *testing.T) {
 	} {
 		if _, err := NewClient(cfg, log); err == nil {
 			t.Fatal("unsafe endpoint accepted")
+		}
+	}
+}
+
+// Each health request must ask Elasticsearch to wait less than the transport's
+// 30s response timeout, or the client gives up before Elasticsearch answers.
+func TestIndexHealthWaitsFitTheResponseTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		wait     func(*Client) error
+		timeouts []string // what each request asks for while the index is not ready
+		final    string   // the status reported once the wait is satisfied
+	}{
+		{"allocated", func(c *Client) error { return c.WaitIndexAllocated(context.Background(), "logs") }, []string{"20000ms", "20000ms", "20000ms"}, "yellow"},
+		{"green", func(c *Client) error { return c.WaitIndexGreen(context.Background(), "logs") }, []string{"20000ms", "10000ms"}, "green"},
+	} {
+		for _, ready := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s ready=%v", tc.name, ready), func(t *testing.T) {
+				var asked []string
+				backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("X-Elastic-Product", "Elasticsearch")
+					w.Header().Set("Content-Type", "application/json")
+					if r.URL.Path == "/" {
+						_, _ = io.WriteString(w, `{"version":{"number":"8.17.0"}}`)
+						return
+					}
+					if r.URL.Path != "/_cluster/health/logs" || r.URL.Query().Get("wait_for_status") != tc.final {
+						t.Errorf("unexpected request %s", r.URL)
+					}
+					asked = append(asked, r.URL.Query().Get("timeout"))
+					if ready && len(asked) == len(tc.timeouts) {
+						_, _ = fmt.Fprintf(w, `{"status":%q,"timed_out":false}`, tc.final)
+						return
+					}
+					_, _ = io.WriteString(w, `{"status":"red","timed_out":true}`)
+				}))
+				defer backend.Close()
+				log := logging.New(filepath.Join(t.TempDir(), "test.log"), logging.ERROR)
+				defer log.Close()
+				client, err := NewClient(config.ESConnection{Hosts: []string{backend.URL}}, log)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = tc.wait(client)
+				if ready != (err == nil) {
+					t.Fatalf("ready=%v, got error %v", ready, err)
+				}
+				if strings.Join(asked, ",") != strings.Join(tc.timeouts, ",") {
+					t.Fatalf("health requests asked for %v, want %v", asked, tc.timeouts)
+				}
+			})
 		}
 	}
 }

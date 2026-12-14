@@ -79,8 +79,10 @@ export function MigrationTab(props: Props) {
         source: source.indices,
         target: target.indices,
         nodes: {
-          a: { tag: tags.source, info: source.info, host: connections.host('source') },
-          b: { tag: tags.target, info: target.info, host: connections.host('target') },
+          // The connected hosts, never what is typed in the host fields: the
+          // confirmation must name the clusters the request will act on.
+          a: { tag: tags.source, info: source.info, host: source.host },
+          b: { tag: tags.target, info: target.info, host: target.host },
         },
       }),
     })
@@ -97,8 +99,8 @@ export function MigrationTab(props: Props) {
         query: form.query,
         sourceUUID: source.info?.cluster_uuid,
         targetUUID: target.info?.cluster_uuid,
-        from: connections.host(forward ? 'source' : 'target'),
-        to: connections.host(forward ? 'target' : 'source'),
+        from: (forward ? source : target).host,
+        to: (forward ? target : source).host,
         allowLiveSource: false,
         plans: selectedRows.map((index) => newPlan(index.name, index.uuid)),
       },

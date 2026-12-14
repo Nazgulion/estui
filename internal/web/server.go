@@ -139,6 +139,10 @@ type Server struct {
 	Password     string
 	TLSCert      string
 	TLSKey       string
+
+	// shutdownGrace is how long requests may run on after a stop before their
+	// contexts are cancelled; zero means 30s.
+	shutdownGrace time.Duration
 }
 
 func New(source, target *elastic.Client, sourceCfg, targetCfg config.ESConnection, configPath string, log *logging.Logger, port int) *Server {
@@ -260,7 +264,15 @@ func (s *Server) Run(ctx context.Context) error {
 	} else if err != nil {
 		return fmt.Errorf("restore interrupted preview: %w", err)
 	}
-	server := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
+	// Every request's context derives from requests, which shutdown cancels,
+	// so long work such as Continue's reverification stops on a service stop.
+	requests, stopRequests := context.WithCancel(context.Background())
+	defer stopRequests()
+	server := &http.Server{
+		Handler:           s.handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return requests },
+	}
 	scheme := "http"
 	if s.TLSCert != "" {
 		cert, err := tls.LoadX509KeyPair(s.TLSCert, s.TLSKey)
@@ -297,22 +309,29 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	case <-ctx.Done():
 	}
-	s.shutdown(server)
+	s.shutdown(server, stopRequests)
 	return nil
 }
 
-// shutdown stops taking requests, lets operations in progress finish, and
-// stops a running migration at a resumable checkpoint, as the Stop button
-// does: a delete or clone underway completes first. Nothing here has a time
-// limit; the service manager's stop timeout is the backstop.
-func (s *Server) shutdown(server *http.Server) {
+// shutdown stops taking requests and gives those in progress a grace period
+// to finish. Then it cancels the ones still running, such as Continue's
+// reverification, which restore any index they opened as they return. Last,
+// it stops a running migration at a resumable checkpoint, as the Stop button
+// does: a delete or clone underway completes first. The service manager's stop
+// timeout is the backstop.
+func (s *Server) shutdown(server *http.Server, stopRequests context.CancelFunc) {
 	s.notify("STOPPING=1\nSTATUS=Shutting down")
 	s.Log.Info("web", "shutting down")
-	requests, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := server.Shutdown(requests); err != nil {
-		s.Log.Warn("web", "requests still running after 30s; waiting for state changes to finish")
+	grace := s.shutdownGrace
+	if grace == 0 {
+		grace = 30 * time.Second
 	}
+	waiting, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	if err := server.Shutdown(waiting); err != nil {
+		s.Log.Warn("web", "requests still running after %s; cancelling them", grace)
+	}
+	stopRequests()
 	// State-changing requests hold operationMu throughout, so holding it
 	// means none is running, and any migration they started is visible.
 	s.operationMu.Lock()

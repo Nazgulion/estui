@@ -1,8 +1,10 @@
 package web
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"fmt"
 	"mime"
 	"net"
@@ -13,10 +15,16 @@ import (
 	"time"
 )
 
-// Wrong passwords from one address lock it out for the rest of the window.
+// Different wrong passwords from one address lock it out for the rest of the
+// window. Repeating the same wrong password, as a tab left open after the
+// password changed does on every refresh, is not guessing and is counted once.
 const (
 	maxAuthFailures = 5
 	authWindow      = time.Minute
+	// sessionCookie marks a browser that gave the right password since estui
+	// started. It lets that browser past a lockout caused by others behind the
+	// same address, such as a reverse proxy; the password is still checked.
+	sessionCookie = "estui_session"
 )
 
 // passwordRequired asks for the dashboard password (HTTP Basic; the user name
@@ -28,12 +36,21 @@ func passwordRequired(password string, log func(string, ...any), next http.Handl
 	}
 	want := sha256.Sum256([]byte(password))
 	limiter := &authLimiter{failures: map[string]*authFailures{}}
+	var secret [32]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		panic(err) // crypto/rand does not fail on supported platforms
+	}
+	session := hex.EncodeToString(secret[:])
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		client, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil {
 			client = r.RemoteAddr
 		}
-		if wait, locked := limiter.locked(client, time.Now()); locked {
+		cookie, _ := r.Cookie(sessionCookie)
+		known := cookie != nil && subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(session)) == 1
+		// A locked-out address learns nothing about its guesses, so the
+		// lockout cannot be used to test passwords.
+		if wait, locked := limiter.locked(client, time.Now()); locked && !known {
 			w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
 			httpJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many wrong passwords; try again in a minute"})
 			return
@@ -41,12 +58,19 @@ func passwordRequired(password string, log func(string, ...any), next http.Handl
 		_, given, ok := r.BasicAuth()
 		got := sha256.Sum256([]byte(given))
 		if ok && subtle.ConstantTimeCompare(got[:], want[:]) == 1 {
-			limiter.succeeded(client)
+			// Success does not clear the address's wrong guesses: behind a
+			// proxy, other users' requests would otherwise reset the count
+			// for someone guessing from the same address.
+			if !known {
+				http.SetCookie(w, &http.Cookie{
+					Name: sessionCookie, Value: session, Path: "/",
+					HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode,
+				})
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
-		if ok {
-			limiter.failed(client, time.Now())
+		if ok && limiter.failed(client, got, time.Now()) {
 			log("wrong dashboard password from %s", client)
 		}
 		w.Header().Set("WWW-Authenticate", `Basic realm="estui", charset="UTF-8"`)
@@ -55,11 +79,11 @@ func passwordRequired(password string, log func(string, ...any), next http.Handl
 }
 
 type authFailures struct {
-	count int
+	tried map[[sha256.Size]byte]struct{}
 	since time.Time
 }
 
-// authLimiter counts wrong passwords per client address.
+// authLimiter counts the different wrong passwords per client address.
 type authLimiter struct {
 	mu       sync.Mutex
 	failures map[string]*authFailures
@@ -72,10 +96,11 @@ func (l *authLimiter) locked(client string, now time.Time) (time.Duration, bool)
 	if f == nil || now.Sub(f.since) >= authWindow {
 		return 0, false
 	}
-	return authWindow - now.Sub(f.since), f.count >= maxAuthFailures
+	return authWindow - now.Sub(f.since), len(f.tried) >= maxAuthFailures
 }
 
-func (l *authLimiter) failed(client string, now time.Time) {
+// failed records a wrong password and reports whether it is a new guess.
+func (l *authLimiter) failed(client string, password [sha256.Size]byte, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if len(l.failures) > 10000 {
@@ -87,16 +112,14 @@ func (l *authLimiter) failed(client string, now time.Time) {
 	}
 	f := l.failures[client]
 	if f == nil || now.Sub(f.since) >= authWindow {
-		f = &authFailures{since: now}
+		f = &authFailures{tried: map[[sha256.Size]byte]struct{}{}, since: now}
 		l.failures[client] = f
 	}
-	f.count++
-}
-
-func (l *authLimiter) succeeded(client string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	delete(l.failures, client)
+	if _, seen := f.tried[password]; seen {
+		return false
+	}
+	f.tried[password] = struct{}{}
+	return true
 }
 
 // knownHosts accepts only requests addressed to localhost on port, or to one

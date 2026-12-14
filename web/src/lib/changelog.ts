@@ -16,6 +16,10 @@ export const RELEASES: readonly Release[] = [
       ['Added', 'The Indices tab has a Node A / Node B switch. Browsing and acting on Node B no longer means typing its host into Node A, which replaced the Node A connection and left the Migration tab showing the wrong hosts. Each node keeps its own filter, sorting and page.'],
       ['Added', 'Open, Close and Delete on both panels of the Migration tab, each acting on that panel’s own selection after a confirmation that names the node and cluster.'],
       ['Changed', 'Both migration panels can be selected. Start copies the selection on the side being copied from, and the count beside it names that node.'],
+      ['Fixed', 'The Start Migration and Reindex with mapping dialogs name the connected clusters. They showed a host still being typed (or one whose test failed), which is not where the migration runs.'],
+      ['Fixed', 'Opening a closed index no longer fails after 30 seconds while its shards are still being allocated; estui waits the full minute it intends to.'],
+      ['Fixed', 'Wrong passwords no longer lock out browsers that are already signed in, such as other users behind the same reverse proxy, and a tab resending one stale password counts as a single wrong try.'],
+      ['Fixed', 'Stopping or restarting estui no longer waits on a long Continue, or on a cluster that does not answer a connection test: after 30 seconds they are cancelled, and indices opened for reverification are closed again before estui exits.'],
     ],
   },
   {

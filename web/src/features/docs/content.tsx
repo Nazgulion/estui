@@ -181,7 +181,7 @@ systemctl --user restart estui     # or stop / start
             [<code key="t">targets</code>, 'Clusters for Node B. The first one is connected at startup if it is reachable.'],
             [<code key="li">listen</code>, <>Address to serve on, without the port: <code>127.0.0.1</code> (default), one IP, or <code>0.0.0.0</code> for all. Anything but localhost requires <code>ui_password</code>.</>],
             [<code key="ah">allowed_hosts</code>, 'Names or IPs, without a port, that people type in the browser. Other hosts are refused. A specific listen IP is added for you.'],
-            [<code key="up">ui_password</code>, 'Dashboard password, asked by the browser (any user name). Required, at least 12 characters, when listen is not localhost. Five wrong tries lock an address out for a minute.'],
+            [<code key="up">ui_password</code>, 'Dashboard password, asked by the browser (any user name). Required, at least 12 characters, when listen is not localhost. Five different wrong passwords lock an address out for a minute; browsers already signed in keep working.'],
             [<><code>tls_cert</code> / <code>tls_key</code></>, 'PEM certificate and key: serve HTTPS. Set both or neither. Relative paths are beside the config.'],
           ]}
         />

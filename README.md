@@ -84,14 +84,18 @@ tls_key: /etc/estui/key.pem
 ```
 
 - The browser asks for the password once per session (any user name). Five
-  wrong passwords from one address lock it out for a minute.
+  different wrong passwords from one address lock it out for a minute; the same
+  stale password resent by an open tab counts once. A browser that signed in
+  since estui started keeps working through a lockout (a session cookie lets
+  it past; the password is still checked on every request).
 - Requests naming a host not in `allowed_hosts` (or localhost) are refused, which
   stops hostile web pages from reaching estui through DNS tricks. A specific
   `listen` address is allowed automatically; `0.0.0.0` needs the list.
 - Without `tls_cert`/`tls_key`, the password and cluster data cross the network
   unencrypted and estui logs a warning. Use them, or a TLS reverse proxy that
-  passes the original Host header (behind a proxy, every user shares the proxy's
-  lockout).
+  passes the original Host header. Behind a proxy every user shares the proxy's
+  address, so someone guessing locks out new sign-ins for a minute, but not
+  browsers that are already signed in.
 - Limit the port to admin machines with a firewall as well, for example
   `sudo ufw allow from 10.0.0.0/24 to any port 8080 proto tcp`.
 - estui refuses to start with a non-localhost `listen` and no `ui_password`.
@@ -104,8 +108,10 @@ Both ways restart estui if it crashes and stop it cleanly. On a server, use the
 machine, the **user service** runs as you, without root.
 
 Stopping (`systemctl stop`, a restart, or Ctrl-C when run by hand) is clean:
-estui stops taking requests, lets state-changing operations finish, and stops a
-running migration at a resumable checkpoint, as the **Stop** button does; a
+estui stops taking requests and gives those in progress 30 seconds to finish.
+A longer one, such as Continue reverifying large indices, is then cancelled; it
+closes again any index it had opened, and the saved migration stays as it was.
+Then estui stops a running migration at a resumable checkpoint, as the **Stop** button does; a
 delete or clone underway completes first. Click **Continue** after the next
 start. systemd waits up to 5 minutes (`TimeoutStopSec`) before forcing the
 process down. The units are `Type=notify`, so `systemctl start` returns once

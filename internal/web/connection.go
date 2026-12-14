@@ -43,15 +43,15 @@ func (s *Server) testConnection(w http.ResponseWriter, r *http.Request, side str
 		return
 	}
 
+	// One deadline covers connecting and the identity check; a stop cancels both.
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
 	cfg := s.connectionFor(req.Host)
-	client, err := elastic.NewClient(cfg, s.Log)
+	client, err := elastic.NewClientContext(ctx, cfg, s.Log)
 	if err != nil {
 		httpJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
 
 	info, err := client.GetClusterInfo(ctx)
 	if err != nil {

@@ -149,6 +149,26 @@ describe('index panels', () => {
 })
 
 describe('start dialog', () => {
+  it('names the connected hosts, not an untested host being typed', async () => {
+    const api = new FakeApi()
+    api.clustersValue = { source: cluster('a', { host: 'http://prod-a:9200' }), target: cluster('b', { host: 'http://prod-b:9200' }) }
+    const { user } = await openMigration(api)
+    const nodeB = screen.getByLabelText('Node B host')
+    await user.clear(nodeB)
+    await user.type(nodeB, 'http://staging-b:9200')
+
+    const dialog = await selectAndStart(user, ['a-001'])
+    expect(dialog).toHaveTextContent('http://prod-b:9200')
+    expect(dialog).not.toHaveTextContent('staging-b')
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    await user.click(screen.getByRole('button', { name: 'Reindex with mapping' }))
+    const wizard = await screen.findByRole('dialog')
+    expect(wizard).toHaveTextContent('http://prod-a:9200')
+    expect(wizard).toHaveTextContent('http://prod-b:9200')
+    expect(wizard).not.toHaveTextContent('staging-b')
+  })
+
   for (const choice of ['rename', 'overwrite'] as const) {
     it(`sends the ${choice} choice with the identities confirmed when it opened`, async () => {
       const api = new FakeApi()

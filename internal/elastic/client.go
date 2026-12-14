@@ -54,6 +54,12 @@ func (t *versionTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 }
 
 func NewClient(conn config.ESConnection, log *logging.Logger) (*Client, error) {
+	return NewClientContext(context.Background(), conn, log)
+}
+
+// NewClientContext connects like NewClient; ctx bounds the version check, so
+// a caller can abandon a cluster that does not answer.
+func NewClientContext(ctx context.Context, conn config.ESConnection, log *logging.Logger) (*Client, error) {
 	if len(conn.Hosts) != 1 {
 		return nil, fmt.Errorf("exactly one cluster endpoint is required; use a load balancer for multiple nodes")
 	}
@@ -81,7 +87,7 @@ func NewClient(conn config.ESConnection, log *logging.Logger) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create ES client: %w", err)
 	}
-	major, err := serverMajor(es)
+	major, err := serverMajor(ctx, es)
 	if err != nil {
 		return nil, err
 	}
@@ -118,8 +124,8 @@ func newTransport(caCertPath string) (*http.Transport, error) {
 
 // serverMajor connects once and returns the cluster's major version, which
 // selects the API compatibility headers.
-func serverMajor(es *elasticsearch.Client) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+func serverMajor(ctx context.Context, es *elasticsearch.Client) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	info, err := es.Info(es.Info.WithContext(ctx))
 	if err != nil {

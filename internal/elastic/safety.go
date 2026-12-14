@@ -372,14 +372,11 @@ func (c *Client) WaitIndexGreen(ctx context.Context, index string) error {
 	if c == nil {
 		return ErrNotConnected
 	}
-	var response struct {
-		Status   string `json:"status"`
-		TimedOut bool   `json:"timed_out"`
-	}
-	if err := c.jsonRequest(ctx, "GET", "/_cluster/health/"+url.PathEscape(index)+"?wait_for_status=green&timeout=30s", nil, &response); err != nil {
+	ok, err := c.waitIndexHealth(ctx, index, "green", 30*time.Second)
+	if err != nil {
 		return err
 	}
-	if response.TimedOut || response.Status != "green" {
+	if !ok {
 		return fmt.Errorf("index %s must have green health before clone/replacement", index)
 	}
 	return nil
@@ -391,17 +388,40 @@ func (c *Client) WaitIndexAllocated(ctx context.Context, index string) error {
 	if c == nil {
 		return ErrNotConnected
 	}
-	var response struct {
-		Status   string `json:"status"`
-		TimedOut bool   `json:"timed_out"`
-	}
-	if err := c.jsonRequest(ctx, "GET", "/_cluster/health/"+url.PathEscape(index)+"?wait_for_status=yellow&timeout=60s", nil, &response); err != nil {
+	ok, err := c.waitIndexHealth(ctx, index, "yellow", 60*time.Second)
+	if err != nil {
 		return err
 	}
-	if response.TimedOut || (response.Status != "yellow" && response.Status != "green") {
+	if !ok {
 		return fmt.Errorf("index %s primary shards were not allocated after opening", index)
 	}
 	return nil
+}
+
+// healthPoll is the longest one cluster health request asks Elasticsearch to
+// wait. It stays under the transport's ResponseHeaderTimeout, so
+// Elasticsearch answers before the client gives up on the request.
+const healthPoll = 20 * time.Second
+
+// waitIndexHealth waits up to total for index to reach at least status
+// ("yellow" or "green"), in requests that each fit healthPoll. It reports
+// false if the wait ran out.
+func (c *Client) waitIndexHealth(ctx context.Context, index, status string, total time.Duration) (bool, error) {
+	for remaining := total; remaining > 0; remaining -= healthPoll {
+		wait := min(remaining, healthPoll)
+		var response struct {
+			Status   string `json:"status"`
+			TimedOut bool   `json:"timed_out"`
+		}
+		path := fmt.Sprintf("/_cluster/health/%s?wait_for_status=%s&timeout=%dms", url.PathEscape(index), status, wait.Milliseconds())
+		if err := c.jsonRequest(ctx, "GET", path, nil, &response); err != nil {
+			return false, err
+		}
+		if !response.TimedOut {
+			return response.Status == "green" || (status == "yellow" && response.Status == "yellow"), nil
+		}
+	}
+	return false, nil
 }
 
 func (c *Client) CloneBlocked(ctx context.Context, source, target string) error {
