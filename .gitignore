@@ -24,3 +24,9 @@ __pycache__/
 /web/coverage/
 /web/test-results/
 /web/playwright-report/
+
+# Agent pipeline (orchestrator/ship.py): run state and per-task notes
+/.orchestrator/
+.agent-progress.md
+# Per-user Claude Code settings
+/.claude/settings.local.json

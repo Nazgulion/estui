@@ -1,0 +1,74 @@
+{
+  "base_branch": "main",
+  "remote": "origin",
+  "branch_prefix": "agent/",
+  "worktree_dir": "../.agent-worktrees",
+
+  "setup_cmd": "npm --prefix web ci && go mod download",
+  "copy_into_worktree": [],
+  "test_cmd": "go vet ./... && go test -race -count=1 ./... && npm --prefix web run check && npm --prefix web run e2e && { test -z \"$(gofmt -l main.go internal)\" || { echo 'gofmt needed (run: gofmt -w main.go internal):'; gofmt -l main.go internal; false; }; }",
+  "test_timeout_sec": 900,
+
+  "protected_paths": [
+    "*_test.go",
+    "**/*_test.go",
+    "web/src/*.test.ts",
+    "web/src/*.test.tsx",
+    "web/src/**/*.test.ts",
+    "web/src/**/*.test.tsx",
+    "web/src/test/",
+    "web/e2e/",
+    "specs/",
+    "orchestrator/",
+    ".github/",
+    ".claude/",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "deploy/",
+    "internal/config/",
+    "internal/web/access.go"
+  ],
+  "test_paths": [
+    "*_test.go",
+    "**/*_test.go",
+    "web/src/*.test.ts",
+    "web/src/*.test.tsx",
+    "web/src/**/*.test.ts",
+    "web/src/**/*.test.tsx",
+    "web/src/test/",
+    "web/e2e/"
+  ],
+  "write_tests_with": "codex",
+
+  "implementer": {
+    "model": "",
+    "max_budget_usd": 5,
+    "allowed_tools": [
+      "Read", "Edit", "Write", "Glob", "Grep",
+      "Bash(go test *)",
+      "Bash(go vet *)",
+      "Bash(go build *)",
+      "Bash(gofmt *)",
+      "Bash(npm --prefix web test)",
+      "Bash(npm --prefix web test *)",
+      "Bash(npm --prefix web run typecheck)",
+      "Bash(npm --prefix web run lint)",
+      "Bash(npm --prefix web run build)",
+      "Bash(npm --prefix web run check)",
+      "Bash(npm --prefix web run e2e)"
+    ]
+  },
+
+  "reviewers": ["codex"],
+  "codex": { "model": "" },
+  "opencode": { "model": "deepseek/deepseek-chat" },
+
+  "max_implement_attempts": 3,
+  "max_review_rounds": 2,
+  "agent_timeout_sec": 3600,
+
+  "open_pr": true,
+  "draft_pr": false,
+  "remove_worktree_when_done": true,
+  "notify_cmd": ""
+}

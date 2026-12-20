@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent pipeline board</title>
+<meta name="claude:search" content="A live board for an AI coding-agent pipeline. It shows which agent is working right now, every task in columns from queue through tests, implementation, review and pull request, and what needs a human decision. Click a task for its timeline, reviewer verdict and progress notes. A kanban board and status page for Claude and Codex agents.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#101418);--ink:light-dark(#101418,#eef1f4);--slate:light-dark(#5b6672,#9aa4ae);--line:light-dark(#e3e6ea,#262c33);--panel:light-dark(#f5f6f8,#171c22);--y:#ffd84a;--yink:#101418;--claude:#d97757;--codex:#10a37f;--deepseek:#4d6bfe;--tests:#8a94a0;--bad:light-dark(#c62828,#ff7a7a);--ok:light-dark(#1b7f4b,#5fd39a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,system-ui,-apple-system,Segoe UI,sans-serif;overflow-x:clip}
+.band{padding-inline:max(4vw,16px,env(safe-area-inset-left,0px))}
+button{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--deepseek);outline-offset:2px}
+pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none;background:var(--c,var(--tests))}
+.live .dot{animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{display:flex;flex-wrap:wrap;align-items:end;gap:8px 24px;padding-block:28px 18px;border-bottom:1px solid var(--line)}
+header h1{font-size:clamp(30px,4vw,44px);line-height:1.05;font-weight:800;margin:0;letter-spacing:-.02em}
+#repo{color:var(--slate);font-weight:600}
+#run{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:14px;color:var(--slate)}
+#demo{display:none;margin:12px 0 0;font-size:14px;color:var(--slate)}
+#demo code{background:var(--panel);padding:2px 6px;border-radius:4px}
+</style>
+<header class="band">
+  <div>
+    <h1>Agent pipeline</h1>
+    <div id="repo">Loading…</div>
+  </div>
+  <div id="run"><span class="dot"></span><span id="runtxt">Connecting…</span></div>
+  <p id="demo">Sample data. Run <code>python3 orchestrator/dashboard.py</code> in your repo to see your own runs.</p>
+</header>
+
+<style>
+#agents{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;padding-block:20px}
+.ag{border:1px solid var(--line);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:4px;background:var(--bg)}
+.ag h2{margin:0;font-size:17px;display:flex;align-items:center;gap:8px}
+.ag .role{font-size:13px;color:var(--slate)}
+.ag .now{font-size:15px;font-weight:600;margin-top:6px}
+.ag .now small{display:block;font-weight:500;color:var(--slate);font-size:13px}
+.ag.idle .now{font-weight:500;color:var(--slate)}
+.ag.you{background:var(--y);color:var(--yink);border-color:var(--y)}
+.ag.you .role,.ag.you .now small{color:#3c3a2e}
+.ag.you .big{font-size:40px;line-height:1;font-weight:800;margin-top:4px}
+.ag a.jump{color:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+</style>
+<section id="agents" class="band" aria-label="Who is doing what"></section>
+
+<style>
+#board{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(240px,1fr);gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:28px}
+.col{scroll-snap-align:start;background:var(--panel);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px;min-height:220px}
+.col h3{margin:2px 4px 2px;font-size:15px;display:flex;justify-content:space-between;color:var(--slate);font-weight:700}
+.col h3 b{color:var(--ink)}
+.col.needs h3 b{background:var(--y);color:var(--yink);border-radius:6px;padding:0 8px}
+.empty{font-size:14px;color:var(--slate);padding:8px 4px}
+.card{all:unset;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px;cursor:pointer}
+.card:hover{border-color:var(--slate)}
+.card:focus-visible{outline:3px solid var(--deepseek);outline-offset:2px}
+.card .t{font-weight:700;font-size:15px;line-height:1.3}
+.card .s{font-size:13px;color:var(--slate)}
+.pill{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600}
+.pill [data-since]{color:var(--slate);font-weight:500;margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
+.doing{font-size:14px;color:var(--slate);margin-top:-4px}
+.reason{font-size:14px;font-weight:600;line-height:1.35}
+.meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:var(--slate)}
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.steps i{height:5px;border-radius:3px;background:var(--line)}
+.steps i.done{background:var(--ink)}
+.steps i.cur{background:var(--c,var(--ink))}
+.steps i.stuck{background:var(--y)}
+@media(min-width:1180px){#board{grid-auto-flow:row;grid-template-columns:repeat(6,minmax(0,1fr));overflow:visible}}
+</style>
+<section class="band" aria-label="Tasks"><div id="board"></div></section>
+
+<style>
+#shade{position:fixed;inset:0;background:rgb(16 20 24 / .45);display:none;z-index:9}
+#drawer{position:fixed;top:0;right:0;bottom:0;width:min(600px,100%);background:var(--bg);border-left:1px solid var(--line);z-index:10;overflow-y:auto;transform:translateX(100%);transition:transform .2s;padding:0 0 40px}
+body.open #shade{display:block}body.open #drawer{transform:none}
+#drawer .top{position:sticky;top:0;background:var(--bg);display:flex;gap:12px;align-items:start;padding:20px 20px 12px;border-bottom:1px solid var(--line)}
+#drawer h2{margin:0;font-size:24px;line-height:1.15}
+#close{margin-left:auto;min-width:44px;min-height:44px;border:1px solid var(--line);background:var(--bg);border-radius:10px;cursor:pointer;font-size:20px}
+#dbody{padding:0 20px}
+#dbody h4{margin:24px 0 8px;font-size:15px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:14px;margin-top:14px}
+.kv dt{color:var(--slate)}.kv dd{margin:0;overflow-wrap:anywhere}
+.alert{background:var(--y);color:var(--yink);border-radius:10px;padding:14px 16px;margin-top:16px}
+.alert p{margin:6px 0 0;font-size:14px}
+.cmd{display:flex;gap:8px;align-items:center;margin-top:10px}
+.cmd code{flex:1;background:rgb(255 255 255 / .6);padding:8px 10px;border-radius:6px;font-size:13px}
+.cmd button,.btn{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid currentColor;background:transparent;cursor:pointer;font-weight:600}
+.tl{list-style:none;margin:0;padding:0;font-size:14px}
+.tl li{display:grid;grid-template-columns:auto 14px 1fr;gap:8px;align-items:baseline;padding:6px 0;border-bottom:1px solid var(--line)}
+.tl time{color:var(--slate);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tl .dot{width:8px;height:8px}
+.tl .bad{color:var(--bad);font-weight:600}.tl .ok{color:var(--ok);font-weight:600}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--slate);font-weight:600}
+.yes{color:var(--ok);font-weight:700}.no{color:var(--bad);font-weight:700}
+.fd{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:8px;font-size:14px}
+.fd b{text-transform:capitalize}
+pre{background:var(--panel);border-radius:8px;padding:12px;font-size:13px;line-height:1.45;max-height:340px;white-space:pre-wrap}
+.logs a{display:block;padding:6px 0;color:var(--ink);font-size:14px}
+a{color:var(--ink)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--slate)}.stack td:empty{display:none}}
+</style>
+<div id="shade"></div>
+<aside id="drawer" aria-label="Task details" aria-hidden="true">
+  <div class="top"><div><h2 id="dtitle"></h2><div id="dsub" class="s" style="color:var(--slate);font-size:14px"></div></div><button id="close" aria-label="Close details">×</button></div>
+  <div id="dbody"></div>
+</aside>
+
+<script>
+{
+const COLS=[["queue","Queue"],["tests","Writing tests"],["implement","Implementing"],["review","In review"],["needs_you","Needs you"],["pr","PR open"]];
+const COLOR={claude:"var(--claude)",codex:"var(--codex)",deepseek:"var(--deepseek)",tests:"var(--tests)",you:"var(--y)"};
+const NAME={claude:"Claude",codex:"Codex",deepseek:"DeepSeek",tests:"Tests",you:"You"};
+const STEP={queue:-1,tests:0,implement:1,review:2,pr:4,needs_you:null};
+const PHASE_STEP={setup:0,tests:0,implement:1,review:2,pr:3,done:4};
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
+let DEMO=false,data=null,openSlug=null,detail=null;
+
+const dur=s=>{s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return h?`${h}h ${m}m`:m?`${m}m ${String(x).padStart(2,"0")}s`:`${x}s`};
+const ago=t=>t?dur((Date.now()-Date.parse(t))/1000)+" ago":"";
+const clock=t=>{if(!t)return"";const d=new Date(t);return d.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})};
+
+function labelText(l,role){
+  if(!l)return role||"";
+  let m;
+  if(l==="write-tests")return"writing tests from the spec";
+  if(l==="red")return"checking new tests fail";
+  if(m=l.match(/^implement-(\d+)$/))return`implementing, try ${m[1]}`;
+  if(l==="implement")return"implementing";
+  if(m=l.match(/^fix-r(\d+)(?:-(\d+))?$/))return`fixing review round ${m[1]}`+(m[2]?`, try ${m[2]}`:"");
+  if(m=l.match(/^review-(\d+)/))return`reviewing, round ${m[1]}`;
+  if(l.startsWith("resume"))return"checking resumed work";
+  return l;
+}
+function evText(e){
+  const lab=labelText(e.label);
+  switch(e.event){
+    case"implement":return["claude",`Claude ${lab}${e.attempt?`, try ${e.attempt}`:""}`];
+    case"tests":return e.label==="red"?["tests",e.passed?"New tests already pass, so they prove nothing":"New tests fail on current code, as they should",e.passed?"bad":""]:["tests",`Tests ${e.passed?"passed":"failed"} · after ${labelText(e.label)}`,e.passed?"ok":"bad"];
+    case"review":{const w=e.reviewer==="opencode"?"deepseek":"codex";return[w,`${NAME[w]} review round ${e.round}: ${e.passed?"approved":"changes requested"}${e.serious?` (${e.serious} serious)`:""}`,e.passed?"ok":"bad"]}
+    case"wall_reverted":return["tests",`Blocked and reverted edit to ${e.paths}`,"bad"];
+    case"reviewer_edits_reverted":return["tests","Reviewer's file edits discarded"];
+    case"phase":return[null,`Moved to ${e.phase}`];
+    case"worktree_ready":return[null,"Worktree created"];
+    case"escalated":return["you",e.reason,"bad"];
+    case"pr_opened":return["you","Pull request opened","ok"];
+    case"resumed_by_human":return["you","Resumed by you"];
+    case"pr_skipped":return[null,"PR step skipped (open_pr is off)"];
+    default:return[null,e.event];
+  }
+}
+function steps(t){
+  let cur=t.column==="needs_you"?(PHASE_STEP[t.phase]??0):STEP[t.column];
+  const stuck=t.column==="needs_you";
+  const c=t.active?COLOR[t.active.who]:"var(--ink)";
+  return`<div class="steps" style="--c:${c}" aria-label="Progress">${["Tests","Build","Review","PR"].map((n,i)=>`<i title="${n}" class="${i<cur?"done":i===cur?(stuck?"stuck":"cur"):""}"></i>`).join("")}</div>`;
+}
+function card(t){
+  const a=t.active;
+  const top=a?`<div class="pill live" style="--c:${COLOR[a.who]}"><span class="dot"></span><span>${esc(NAME[a.who])}</span><span data-since="${esc(a.since)}">${dur((Date.now()-Date.parse(a.since))/1000)}</span></div><div class="doing">${esc(labelText(a.label,a.role))}</div>`:"";
+  const reason=t.column==="needs_you"?`<div class="reason">${esc(t.escalation||"Stopped")}</div>`:t.status==="stopped"?`<div class="reason">Stopped: orchestrator isn't running</div>`:"";
+  const meta=[];
+  if(t.column==="queue")meta.push(t.status==="ready"?"Ready, waiting for a run":"Draft spec",t.done_when_count?`${t.done_when_count} done_when`:"");
+  else{
+    if(t.attempt&&t.column!=="pr")meta.push(`try ${t.attempt}/${t.max_attempts}`);
+    if(t.review_round)meta.push(`review ${Math.min(t.review_round,t.max_review_rounds+1)}/${t.max_review_rounds+1}`);
+    if(t.cost_usd)meta.push(`$${Number(t.cost_usd).toFixed(2)}`);
+    if(t.updated)meta.push(ago(t.updated));
+  }
+  return`<button class="card" data-slug="${esc(t.slug)}" aria-label="${esc(t.title)}">
+    ${top}<div><div class="t">${esc(t.title)}</div><div class="s">${esc(t.slug)}</div></div>
+    ${t.column==="queue"?"":steps(t)}${reason}
+    <div class="meta">${meta.filter(Boolean).map(m=>`<span>${esc(m)}</span>`).join("")}</div></button>`;
+}
+function renderAgents(){
+  $("agents").innerHTML=data.agents.map(a=>{
+    if(a.id==="you"){
+      const dec=a.busy.filter(b=>b.label==="decide"),prs=a.busy.filter(b=>b.label!=="decide");
+      return`<div class="ag you"><h2>You</h2><div class="role">${esc(a.role)}</div>
+        <div class="big">${dec.length}</div><div class="now">${dec.length===1?"decision waiting":"decisions waiting"}
+        <small>${dec.map(b=>`<a class="jump" data-slug="${esc(b.slug)}">${esc(b.slug)}</a>`).join(", ")||"nothing blocked"}${prs.length?` · ${prs.length} PR${prs.length>1?"s":""} to merge`:""}</small></div></div>`;
+    }
+    const b=a.busy[0];
+    const now=b?`<div class="now">${esc(labelText(b.label,b.role))}<small><a class="jump" data-slug="${esc(b.slug)}">${esc(b.title)}</a> · <span data-since="${esc(b.since)}">${dur((Date.now()-Date.parse(b.since))/1000)}</span></small></div>`
+      :`<div class="now">Idle<small>${a.last?esc(evText(a.last)[1])+" · "+esc(a.last.slug)+" · "+esc(ago(a.last.t)):"No activity yet"}</small></div>`;
+    return`<div class="ag ${b?"live":"idle"}" style="--c:${COLOR[a.id]}"><h2><span class="dot"></span>${esc(a.name)}</h2><div class="role">${esc(a.role)}</div>${now}</div>`;
+  }).join("");
+}
+function renderBoard(){
+  $("board").innerHTML=COLS.map(([id,name])=>{
+    const ts=data.tasks.filter(t=>t.column===id);
+    return`<div class="col ${id==="needs_you"?"needs":""}"><h3>${name}<b>${ts.length}</b></h3>${ts.map(card).join("")||`<div class="empty">Nothing here</div>`}</div>`;
+  }).join("");
+}
+function render(){
+  $("repo").textContent=data.repo+(data.config?.test_cmd?` · tests: ${data.config.test_cmd}`:"");
+  const r=data.orchestrator_running;
+  $("run").className=r?"live":"";
+  $("run").style.setProperty("--c",r?"var(--ok)":"var(--tests)");
+  $("runtxt").textContent=(r?"Orchestrator running":"Orchestrator idle")+` · updated ${clock(data.generated)}`;
+  renderAgents();renderBoard();
+}
+
+const HINT=[
+  [/prove nothing/,"The done_when lines don't describe a change yet. Sharpen the spec so at least one test fails today, then re-run."],
+  [/stall in implement/,"The agent hit the same failure twice. Read the notes below: usually it's missing context or the spec is framed wrong. Add context to the spec or fix it by hand in the worktree, then re-run."],
+  [/review/,"Implementer and reviewer don't agree. Read the last verdict below, decide who's right, edit the code in the worktree if needed, then re-run."],
+  [/budget/,"It ran out of attempts. Check the notes and test output, then re-run when you've unblocked it."],
+  [/done_when|commit/,"Fix the spec, commit it to main, then re-run."],
+];
+function renderDetail(){
+  const d=detail;if(!d)return;
+  const s=d.summary||{title:d.slug,column:"queue"};
+  $("dtitle").textContent=s.title||d.slug;
+  $("dsub").textContent=[s.spec||`specs/${d.slug}.md`,s.branch].filter(Boolean).join(" · ");
+  let h="";
+  if(d.queued){h+=`<h4>Spec</h4><pre>${esc(d.spec_text)}</pre><p class="s" style="color:var(--slate);font-size:14px">Not started. It runs when you call ship.py with this spec, or with --all-ready once it's marked status: ready.</p>`;$("dbody").innerHTML=h;return}
+  h+=steps(s).replace('class="steps"','class="steps" style="margin-top:16px"');
+  if(s.active)h+=`<div class="pill live" style="--c:${COLOR[s.active.who]};margin-top:14px"><span class="dot"></span><span>${esc(NAME[s.active.who])} is ${esc(labelText(s.active.label,s.active.role))}</span><span data-since="${esc(s.active.since)}"></span></div>`;
+  if(s.column==="needs_you"){
+    const hint=(HINT.find(([re])=>re.test(s.escalation||""))||[0,"Look at the notes below, fix what's blocking, then re-run."])[1];
+    const cmd=`python3 orchestrator/ship.py ${s.spec}`;
+    h+=`<div class="alert"><strong>${esc(s.escalation)}</strong><p>${esc(hint)}</p><p>Worktree: <code>${esc(d.worktree)}</code></p><div class="cmd"><code>${esc(cmd)}</code><button class="copy" data-c="${esc(cmd)}">Copy</button></div></div>`;
+  }
+  if(s.pr_url)h+=`<p style="margin-top:16px"><a class="btn" style="display:inline-flex;align-items:center;text-decoration:none" href="${esc(s.pr_url)}" target="_blank" rel="noopener">Open pull request</a></p>`;
+  h+=`<dl class="kv"><dt>Status</dt><dd>${esc(s.status)} · phase ${esc(s.phase)}</dd><dt>Tries</dt><dd>${s.attempt?`${s.attempt} of ${s.max_attempts} in the last loop`:"–"}</dd><dt>Review</dt><dd>${s.review_round?`round ${s.review_round}`:"not yet"}</dd><dt>Claude cost</dt><dd>$${Number(s.cost_usd||0).toFixed(2)} (estimate)</dd><dt>Started</dt><dd>${esc(s.started?new Date(s.started).toLocaleString():"–")}</dd></dl>`;
+  const v=d.verdict;
+  if(v){
+    h+=`<h4>Last review: ${v.approved?'<span class="yes">approved</span>':'<span class="no">changes requested</span>'}</h4><p style="font-size:14px;margin:0 0 10px">${esc(v.summary)}</p>`;
+    if(v.done_when?.length)h+=`<table class="stack"><thead><tr><th>done_when</th><th>Met</th><th>Evidence</th></tr></thead><tbody>${v.done_when.map(x=>`<tr><td>${esc(x.item)}</td><td class="${x.met?"yes":"no"}">${x.met?"Yes":"No"}</td><td>${esc(x.evidence)}</td></tr>`).join("")}</tbody></table>`;
+    if(v.findings?.length)h+=`<h4>Findings</h4>`+v.findings.map(f=>`<div class="fd"><b class="${f.severity==="minor"?"":"no"}">${esc(f.severity)}</b> · ${esc(f.file)}:${esc(f.line)} · <strong>${esc(f.title)}</strong><div style="color:var(--slate);margin-top:4px">${esc(f.detail)}</div></div>`).join("");
+  }
+  h+=`<h4>Timeline</h4><ul class="tl">${[...(d.history||[])].reverse().map(e=>{const[w,txt,cls]=evText(e);return`<li><time>${esc(clock(e.t))}</time><span class="dot" style="--c:${w?COLOR[w]:"var(--line)"}"></span><span class="${cls||""}">${esc(txt)}</span></li>`}).join("")}</ul>`;
+  if(d.progress)h+=`<h4>Agent notes (.agent-progress.md)</h4><pre>${esc(d.progress)}</pre>`;
+  if(d.logs?.length)h+=`<h4>Logs</h4><div class="logs">${d.logs.map(l=>DEMO?`<span style="display:block;padding:6px 0;font-size:14px">${esc(l.name)}</span>`:`<a href="/api/log/${encodeURIComponent(d.slug)}/${encodeURIComponent(l.name)}" target="_blank" rel="noopener">${esc(l.name)}</a>`).join("")}</div>`;
+  $("dbody").innerHTML=h;tick();
+}
+
+async function load(){
+  if(DEMO){data=demoState();render();return}
+  try{const r=await fetch("api/state",{cache:"no-store"});if(!r.ok)throw 0;data=await r.json();render()}
+  catch(e){if(!data){DEMO=true;$("demo").style.display="block";data=demoState();render()}}
+}
+async function loadDetail(){
+  if(!openSlug)return;
+  if(DEMO){detail=demoTask(openSlug);renderDetail();return}
+  try{const r=await fetch("api/task/"+encodeURIComponent(openSlug),{cache:"no-store"});if(r.ok){detail=await r.json();renderDetail()}}catch(e){}
+}
+function openTask(slug){
+  if(!slug){openSlug=null;detail=null;document.body.classList.remove("open");$("drawer").setAttribute("aria-hidden","true");return}
+  openSlug=slug;document.body.classList.add("open");$("drawer").setAttribute("aria-hidden","false");
+  $("dtitle").textContent="Loading…";$("dbody").innerHTML="";loadDetail();$("close").focus();
+}
+function fromHash(){const s=decodeURIComponent(location.hash.slice(1));openTask(s||null)}
+function closeDrawer(){if(location.hash)history.replaceState(null,"",location.pathname+location.search);openTask(null)}
+function tick(){document.querySelectorAll("[data-since]").forEach(e=>{const t=Date.parse(e.dataset.since);if(t)e.textContent=dur((Date.now()-t)/1000)})}
+
+document.addEventListener("click",e=>{
+  const c=e.target.closest(".card,.jump");
+  if(c){location.hash=c.dataset.slug;return}
+  const cp=e.target.closest(".copy");
+  if(cp){navigator.clipboard.writeText(cp.dataset.c).then(()=>{cp.textContent="Copied"},()=>{cp.textContent="Select and copy"})}
+});
+$("close").addEventListener("click",closeDrawer);
+$("shade").addEventListener("click",closeDrawer);
+addEventListener("keydown",e=>{if(e.key==="Escape"&&openSlug)closeDrawer()});
+addEventListener("hashchange",fromHash);
+addEventListener("claude:export",e=>e.detail.setRows("#board",(data?.tasks||[]).map(t=>({Task:t.title,Spec:t.spec,Column:(COLS.find(c=>c[0]===t.column)||[])[1],Status:t.status,"Working now":t.active?`${NAME[t.active.who]}: ${labelText(t.active.label)}`:"","Needs":t.escalation||"",PR:t.pr_url||""}))));
+
+/* ---- sample data, used only when the page can't reach dashboard.py ---- */
+function T(sec){return new Date(Date.now()-sec*1000).toISOString()}
+let DS=null;const DT={};
+function demoState(){
+  if(DS)return DS;
+  const cfg={max_implement_attempts:3,max_review_rounds:2,reviewers:["codex"],test_cmd:"npm test",base_branch:"main"};
+  const tasks=[
+    {slug:"009-export-orders-csv",title:"Export orders as CSV",spec:"specs/009-export-orders-csv.md",column:"queue",status:"draft",done_when_count:4},
+    {slug:"008-login-rate-limit",title:"Rate-limit failed logins",spec:"specs/008-login-rate-limit.md",column:"queue",status:"ready",done_when_count:5},
+    {slug:"007-search-pagination",title:"Cursor pagination for product search",spec:"specs/007-search-pagination.md",column:"queue",status:"ready",done_when_count:3},
+    {slug:"006-reset-email-google",title:"Password reset for Google sign-ups",spec:"specs/006-reset-email-google.md",column:"review",status:"running",phase:"review",
+      active:{who:"claude",role:"implementer",label:"fix-r1-1",since:T(134)},attempt:1,attempt_label:"fix-r1",max_attempts:3,review_round:1,max_review_rounds:2,cost_usd:1.38,pr_url:null,escalation:null,started:T(1710),updated:T(134),branch:"agent/006-reset-email-google"},
+    {slug:"005-webhook-retry",title:"Retry failed webhooks with backoff",spec:"specs/005-webhook-retry.md",column:"needs_you",status:"escalated",phase:"implement",active:null,attempt:2,max_attempts:3,review_round:0,max_review_rounds:2,cost_usd:2.04,
+      escalation:"stall in implement: same test failure twice in a row",started:T(9400),updated:T(8100),branch:"agent/005-webhook-retry"},
+    {slug:"004-invoice-rounding",title:"Fix invoice total rounding",spec:"specs/004-invoice-rounding.md",column:"pr",status:"done",phase:"done",active:null,attempt:1,max_attempts:3,review_round:1,max_review_rounds:2,cost_usd:0.61,pr_url:"https://github.com/example/shop-api/pull/41",started:T(14800),updated:T(13900),branch:"agent/004-invoice-rounding"},
+    {slug:"003-dark-mode-emails",title:"Dark-mode safe email templates",spec:"specs/003-dark-mode-emails.md",column:"pr",status:"done",phase:"done",active:null,attempt:2,max_attempts:3,review_round:2,max_review_rounds:2,cost_usd:1.12,pr_url:"https://github.com/example/shop-api/pull/40",started:T(21000),updated:T(19600),branch:"agent/003-dark-mode-emails"},
+  ];
+  const ag=(id,name,role,busy,last)=>({id,name,role,busy,last});
+  const b=tasks[3];
+  return DS={repo:"shop-api",generated:new Date().toISOString(),orchestrator_running:true,config:cfg,tasks,agents:[
+    ag("claude","Claude","implementer",[{slug:b.slug,title:b.title,...b.active}],null),
+    ag("codex","Codex","tests + review",[],{event:"review",reviewer:"codex",round:1,passed:false,serious:1,slug:b.slug,t:T(150)}),
+    ag("tests","Test suite","npm test",[],{event:"tests",label:"implement-2",passed:true,slug:b.slug,t:T(330)}),
+    ag("you","You","specs, decisions, merges",[{slug:"005-webhook-retry",title:"Retry failed webhooks with backoff",label:"decide"},{slug:"004-invoice-rounding",label:"review PR"},{slug:"003-dark-mode-emails",label:"review PR"}],null),
+  ]};
+}
+function demoTask(slug){
+  if(DT[slug])return DT[slug];
+  const s=demoState().tasks.find(t=>t.slug===slug);if(!s)return null;
+  if(s.column==="queue")return DT[slug]={slug,queued:true,spec_text:`---\nstatus: ${s.status}\n---\n# ${s.title}\n\n## Goal\n…\n\n## done_when\n- [ ] …`};
+  const H={
+    "006-reset-email-google":[[1710,"worktree_ready"],[1708,"phase",{phase:"tests"}],[1500,"tests",{label:"red",passed:false}],[1498,"phase",{phase:"implement"}],[1497,"implement",{label:"implement",attempt:1}],[1120,"wall_reverted",{paths:"tests/reset.test.ts"}],[1100,"tests",{label:"implement-1",passed:false}],[1098,"implement",{label:"implement",attempt:2}],[330,"tests",{label:"implement-2",passed:true}],[328,"phase",{phase:"review"}],[150,"review",{reviewer:"codex",round:1,passed:false,serious:1}],[134,"implement",{label:"fix-r1",attempt:1}]],
+    "005-webhook-retry":[[9400,"worktree_ready"],[9200,"tests",{label:"red",passed:false}],[9198,"implement",{label:"implement",attempt:1}],[8700,"tests",{label:"implement-1",passed:false}],[8698,"implement",{label:"implement",attempt:2}],[8110,"tests",{label:"implement-2",passed:false}],[8100,"escalated",{reason:s.escalation}]],
+  };
+  const hist=(H[slug]||[[s.started&&14800,"worktree_ready"],[14000,"review",{reviewer:"codex",round:1,passed:true}],[13900,"pr_opened",{url:s.pr_url}]]).map(([sec,event,x])=>({t:T(sec),event,...(x||{})}));
+  const verdict=slug==="006-reset-email-google"?{approved:false,summary:"Reset now works for Google users, but the token is created before checking the account has an email.",
+    done_when:[{item:"Google sign-up users receive the reset email",met:true,evidence:"tests/reset.test.ts: sends reset to oauth user"},{item:"No user enumeration: same response for unknown emails",met:true,evidence:"tests/reset.test.ts: unknown email returns 200"},{item:"Full suite is green",met:true,evidence:"npm test passed"}],
+    findings:[{severity:"major",file:"src/auth/reset.ts",line:44,title:"Token issued before email check",detail:"A reset token row is written even when the account has no email, leaving orphan tokens."},{severity:"minor",file:"src/mail/templates.ts",line:12,title:"Unused import",detail:"formatDate is imported but not used."}]}
+    :slug.startsWith("00")&&s.column==="pr"?{approved:true,summary:"Meets every done_when line; tests cover the edge cases.",done_when:[{item:"Behaviour from the spec",met:true,evidence:"tests pass"}],findings:[]}:null;
+  const progress=slug==="005-webhook-retry"?"# Progress: specs/005-webhook-retry.md\n\nTry 1: added exponential backoff in queue/worker.ts. retry test still red: expected 3 attempts, saw 1.\nDead end: raising maxRetries in config - worker ignores it.\nTry 2: worker reads retries from job.opts, but jobs are created without opts in webhooks/send.ts.\nCan't change job creation: webhooks/ is outside the spec's 'touch only' list.\n\n(orchestrator) same failure as last attempt. Stopped."
+    :"# Progress: specs/"+slug+".md\n\nTry 1: oauth users have no password_hash row; early return at auth/reset.ts:44.\nTried editing the reset test fixture - blocked and reverted.\nTry 2: look up by email instead of password row. Suite green.\nReview round 1: moving token creation after the email check.";
+  return DT[slug]={slug,summary:s,history:hist,verdict,progress,spec_text:"",logs:[{name:"tests-red.log"},{name:"claude-implement-2.json"},{name:"review-1-codex.json"}],worktree:`../.agent-worktrees/${slug}`};
+}
+
+load();fromHash();
+setInterval(()=>{if(!document.hidden){if(!DEMO)load();loadDetail()}},3000);
+setInterval(tick,1000);
+}
+</script>
+</body>
+</html>
