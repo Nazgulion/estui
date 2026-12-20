@@ -1,10 +1,20 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["approved", "summary", "done_when", "findings"],
+  "required": ["approved", "summary", "plain_summary", "done_when", "findings"],
   "properties": {
     "approved": { "type": "boolean" },
     "summary": { "type": "string" },
+    "plain_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["problem", "fix", "also"],
+      "properties": {
+        "problem": { "type": "string" },
+        "fix": { "type": "string" },
+        "also": { "type": "string" }
+      }
+    },
     "done_when": {
       "type": "array",
       "items": {

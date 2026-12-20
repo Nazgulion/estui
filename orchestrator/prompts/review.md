@@ -21,4 +21,10 @@ Findings: list only real problems.
 Don't ask for refactors outside the spec's scope. Don't repeat what the tests already prove.
 
 Set approved to true only if there are no blocker or major findings and every done_when line is met.
+
+Also fill plain_summary. The repo owner reads it first to decide quickly whether to merge, so use simple words and no code names (functions, files, flags) unless they can't be avoided. Describe what the diff actually does, even if you reject it.
+- problem: one or two sentences. What was wrong or missing before, as a user or operator saw it.
+- fix: one or two sentences. What happens now.
+- also: one sentence. What else the change carries, such as new tests, a changelog entry or version, docs, the spec file.
+
 Return only the JSON object.

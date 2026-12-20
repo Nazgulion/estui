@@ -73,6 +73,7 @@ header h1{font-size:clamp(30px,4vw,44px);line-height:1.05;font-weight:800;margin
 .pill [data-since]{color:var(--slate);font-weight:500;margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
 .doing{font-size:14px;color:var(--slate);margin-top:-4px}
 .reason{font-size:14px;font-weight:600;line-height:1.35}
+.card .sum{font-size:14px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:var(--slate)}
 .steps{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
 .steps i{height:5px;border-radius:3px;background:var(--line)}
@@ -95,6 +96,9 @@ body.open #shade{display:block}body.open #drawer{transform:none}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:14px;margin-top:14px}
 .kv dt{color:var(--slate)}.kv dd{margin:0;overflow-wrap:anywhere}
 .alert{background:var(--y);color:var(--yink);border-radius:10px;padding:14px 16px;margin-top:16px}
+.short{border:1px solid var(--line);border-radius:10px;padding:2px 16px 12px;margin-top:16px;background:var(--panel)}
+.short h4{margin:12px 0 6px}
+.short p{margin:6px 0 0;font-size:15px;line-height:1.45}
 .alert p{margin:6px 0 0;font-size:14px}
 .cmd{display:flex;gap:8px;align-items:center;margin-top:10px}
 .cmd code{flex:1;background:rgb(255 255 255 / .6);padding:8px 10px;border-radius:6px;font-size:13px}
@@ -183,9 +187,10 @@ function card(t){
     if(t.cost_usd)meta.push(`$${Number(t.cost_usd).toFixed(2)}`);
     if(t.updated)meta.push(ago(t.updated));
   }
+  const sum=t.column==="pr"&&t.plain_summary?`<div class="sum">${esc(t.plain_summary.fix)}</div>`:"";
   return`<button class="card" data-slug="${esc(t.slug)}" aria-label="${esc(t.title)}">
     ${top}<div><div class="t">${esc(t.title)}</div><div class="s">${esc(t.slug)}</div></div>
-    ${t.column==="queue"?"":steps(t)}${reason}
+    ${t.column==="queue"?"":steps(t)}${reason}${sum}
     <div class="meta">${meta.filter(Boolean).map(m=>`<span>${esc(m)}</span>`).join("")}</div></button>`;
 }
 function renderAgents(){
@@ -238,6 +243,8 @@ function renderDetail(){
     const cmd=`python3 orchestrator/ship.py ${s.spec}`;
     h+=`<div class="alert"><strong>${esc(s.escalation)}</strong><p>${esc(hint)}</p><p>Worktree: <code>${esc(d.worktree)}</code></p><div class="cmd"><code>${esc(cmd)}</code><button class="copy" data-c="${esc(cmd)}">Copy</button></div></div>`;
   }
+  const p=s.plain_summary||d.verdict?.plain_summary;
+  if(p)h+=`<div class="short"><h4>${s.column==="pr"?"In short":"In short, so far"}</h4><p><b>The problem:</b> ${esc(p.problem)}</p><p><b>The fix:</b> ${esc(p.fix)}</p><p><b>Also in it:</b> ${esc(p.also)}</p></div>`;
   if(s.pr_url)h+=`<p style="margin-top:16px"><a class="btn" style="display:inline-flex;align-items:center;text-decoration:none" href="${esc(s.pr_url)}" target="_blank" rel="noopener">Open pull request</a></p>`;
   h+=`<dl class="kv"><dt>Status</dt><dd>${esc(s.status)} · phase ${esc(s.phase)}</dd><dt>Tries</dt><dd>${s.attempt?`${s.attempt} of ${s.max_attempts} in the last loop`:"–"}</dd><dt>Review</dt><dd>${s.review_round?`round ${s.review_round}`:"not yet"}</dd><dt>Claude cost</dt><dd>$${Number(s.cost_usd||0).toFixed(2)} (estimate)</dd><dt>Started</dt><dd>${esc(s.started?new Date(s.started).toLocaleString():"–")}</dd></dl>`;
   const v=d.verdict;
