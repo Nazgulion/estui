@@ -435,8 +435,9 @@ type healthResponse struct {
 
 // healthWaitTimedOut reports whether err is Elasticsearch's answer to a
 // cluster health wait that ran out of time: HTTP 408 with the usual health
-// JSON and "timed_out": true. Any other error, a 408 with another body
-// included, is a real failure.
+// JSON, a cluster health status (green, yellow or red) and "timed_out": true.
+// Any other error, a 408 with another body or status included, is a real
+// failure.
 func healthWaitTimedOut(err error) bool {
 	var statusErr *StatusError
 	if !errors.As(err, &statusErr) || statusErr.Code != http.StatusRequestTimeout {
@@ -446,7 +447,12 @@ func healthWaitTimedOut(err error) bool {
 	if json.Unmarshal([]byte(statusErr.Body), &response) != nil {
 		return false
 	}
-	return response.TimedOut && response.Status != ""
+	switch response.Status {
+	case "green", "yellow", "red":
+		return response.TimedOut
+	default:
+		return false
+	}
 }
 
 func (c *Client) CloneBlocked(ctx context.Context, source, target string) error {
