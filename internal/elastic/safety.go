@@ -437,19 +437,26 @@ type healthResponse struct {
 // cluster health wait that ran out of time: HTTP 408 with the usual health
 // JSON, a cluster health status (green, yellow or red) and "timed_out": true.
 // Any other error, a 408 with another body or status included, is a real
-// failure.
+// failure. The body is decoded into a map so "status" and "timed_out" must
+// appear with exactly those keys: decoding into a struct would match keys
+// case-insensitively and accept e.g. "TIMED_OUT".
 func healthWaitTimedOut(err error) bool {
 	var statusErr *StatusError
 	if !errors.As(err, &statusErr) || statusErr.Code != http.StatusRequestTimeout {
 		return false
 	}
-	var response healthResponse
-	if json.Unmarshal([]byte(statusErr.Body), &response) != nil {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(statusErr.Body), &fields) != nil {
 		return false
 	}
-	switch response.Status {
+	var status string
+	var timedOut bool
+	if json.Unmarshal(fields["status"], &status) != nil || json.Unmarshal(fields["timed_out"], &timedOut) != nil {
+		return false
+	}
+	switch status {
 	case "green", "yellow", "red":
-		return response.TimedOut
+		return timedOut
 	default:
 		return false
 	}
