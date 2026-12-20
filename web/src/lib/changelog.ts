@@ -9,6 +9,13 @@ export interface Release {
 // Keep entries about user-visible changes; do not invent historical release dates.
 export const RELEASES: readonly Release[] = [
   {
+    version: '3.3.1',
+    summary: 'Health waits run their full time',
+    changes: [
+      ['Fixed', 'Waiting for shard allocation after opening a closed index, and for green health around an overwrite, no longer fails early with an HTTP 408 error after 20 seconds. Elasticsearch answers a health wait that timed out with HTTP 408; estui now keeps polling and waits its full time (a minute for allocation, 30 seconds for green).'],
+    ],
+  },
+  {
     version: '3.3.0',
     date: '2026-12-14',
     summary: 'Manage Node B indices without reconnecting',

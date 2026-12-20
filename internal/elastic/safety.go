@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -408,20 +409,44 @@ const healthPoll = 20 * time.Second
 // false if the wait ran out.
 func (c *Client) waitIndexHealth(ctx context.Context, index, status string, total time.Duration) (bool, error) {
 	for remaining := total; remaining > 0; remaining -= healthPoll {
-		wait := min(remaining, healthPoll)
-		var response struct {
-			Status   string `json:"status"`
-			TimedOut bool   `json:"timed_out"`
+		if err := ctx.Err(); err != nil {
+			return false, err
 		}
+		wait := min(remaining, healthPoll)
+		var response healthResponse
 		path := fmt.Sprintf("/_cluster/health/%s?wait_for_status=%s&timeout=%dms", url.PathEscape(index), status, wait.Milliseconds())
 		if err := c.jsonRequest(ctx, "GET", path, nil, &response); err != nil {
-			return false, err
+			if !healthWaitTimedOut(err) {
+				return false, err
+			}
+			continue
 		}
 		if !response.TimedOut {
 			return response.Status == "green" || (status == "yellow" && response.Status == "yellow"), nil
 		}
 	}
 	return false, nil
+}
+
+type healthResponse struct {
+	Status   string `json:"status"`
+	TimedOut bool   `json:"timed_out"`
+}
+
+// healthWaitTimedOut reports whether err is Elasticsearch's answer to a
+// cluster health wait that ran out of time: HTTP 408 with the usual health
+// JSON and "timed_out": true. Any other error, a 408 with another body
+// included, is a real failure.
+func healthWaitTimedOut(err error) bool {
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) || statusErr.Code != http.StatusRequestTimeout {
+		return false
+	}
+	var response healthResponse
+	if json.Unmarshal([]byte(statusErr.Body), &response) != nil {
+		return false
+	}
+	return response.TimedOut && response.Status != ""
 }
 
 func (c *Client) CloneBlocked(ctx context.Context, source, target string) error {
