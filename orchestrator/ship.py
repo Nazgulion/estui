@@ -132,6 +132,29 @@ def spec_title(spec_text, fallback):
     return m.group(1).strip() if m else fallback
 
 
+def in_short(verdict, review_round):
+    """The reviewer's plain-language summary as the PR's opening section, or ''."""
+    p = (verdict or {}).get("plain_summary") or {}
+    if not p:
+        return ""
+    return ("## In short\n\n"
+            f"**The problem:** {p.get('problem', '')}\n\n"
+            f"**The fix:** {p.get('fix', '')}\n\n"
+            f"**Also in it:** {p.get('also', '')}\n\n"
+            f"**Checks:** the full test suite is green on this branch and the reviewer approved it "
+            f"in round {review_round}. CI runs on this PR.\n\n")
+
+
+def in_short_text(verdict):
+    """The same summary as plain lines, for the terminal and notify_cmd."""
+    p = (verdict or {}).get("plain_summary") or {}
+    if not p:
+        return ""
+    return (f"\n  Problem: {p.get('problem', '')}"
+            f"\n  Fix:     {p.get('fix', '')}"
+            f"\n  Also:    {p.get('also', '')}")
+
+
 # ---------------------------------------------------------------- one run
 
 class Run:
@@ -528,6 +551,7 @@ class Run:
         minors = "\n".join(f"- {f.get('file')}:{f.get('line')} {f.get('title')}"
                            for f in v.get("findings", []) if f.get("severity") == "minor") or "- none"
         body = (
+            in_short(v, self.state["review_round"]) +
             f"Automated run for `{self.spec_rel}`.\n\n"
             f"**Reviewer summary:** {v.get('summary', '')}\n\n"
             f"| done_when | met | evidence |\n|---|---|---|\n{rows}\n\n"
@@ -654,7 +678,8 @@ def main():
         run = Run(repo, cfg, spec)
         try:
             url = run.go()
-            notify(cfg, f"[ship] {run.slug}: PR ready for review {url}".strip())
+            notify(cfg, f"[ship] {run.slug}: PR ready for review {url}".strip()
+                   + in_short_text(run.state.get("last_verdict")))
         except Escalate as e:
             escalated = True
             run.state["status"] = "escalated"

@@ -125,6 +125,7 @@ def summarize(state, cfg, running):
         "max_review_rounds": cfg.get("max_review_rounds", 2),
         "cost_usd": round(state.get("claude_cost_usd", 0.0), 2),
         "pr_url": state.get("pr_url"),
+        "plain_summary": (state.get("last_verdict") or {}).get("plain_summary"),
         "escalation": state.get("escalation"),
         "started": state.get("started") or (hist[0]["t"] if hist else None),
         "updated": hist[-1]["t"] if hist else None,
